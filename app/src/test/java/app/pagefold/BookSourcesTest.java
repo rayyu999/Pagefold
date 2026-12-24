@@ -77,6 +77,53 @@ public class BookSourcesTest {
         assertFalse(item.key.contains("library.example"));
     }
 
+    @Test public void retainsAllMatchesFromOneCatalogForLocalPaging() throws Exception {
+        StringBuilder xml = new StringBuilder(FEED);
+        for (int i = 0; i < 51; i++) {
+            xml.append(entry(link("", i + ".epub")).replace("urn:book:1", "urn:book:" + i));
+        }
+        Opds.Page page = source.parse(BASE, xml.append("</feed>").toString(), "林奇", true);
+        assertEquals(51, page.books.size());
+        assertTrue(page.books.get(50).url().endsWith("/50.epub"));
+        assertNull(page.next);
+    }
+
+    @Test public void keepsValidAtomSearchAndDescriptionWhenAlternativesFollow() throws Exception {
+        String xml = FEED + "<link rel='search' type='application/atom+xml;profile=opds-catalog' href='/a/{searchTerms}'/>"
+                + "<link rel='search' type='application/opds+json' href='/json/{searchTerms}'/>"
+                + "<link rel='search' type='application/atom+xml' href='//other.example/{searchTerms}'/>"
+                + "<link rel='search' type='application/opensearchdescription+xml' href='os.xml'/>"
+                + "<link rel='search' type='application/opensearchdescription+xml' href='http://other.example/os'/>"
+                + "</feed>";
+        Opds.Page page = source.parse(BASE, xml, "abc", true);
+        assertEquals("https://library.example:9443/a/abc", page.search);
+        assertEquals("https://library.example:9443/catalog/os.xml", page.description);
+        assertNull(source.parse(BASE, FEED + "<link rel='search' type='application/json'"
+                + " href='/json/{searchTerms}'/></feed>", "abc", true).search);
+    }
+
+    @Test public void expandsOpenSearchWithoutSendingOptionalParameters() throws Exception {
+        String desc = "<OpenSearchDescription><Url type='application/atom+xml'"
+                + " template='find?lang={language?}&amp;q={searchTerms}&amp;page={startPage?}&amp;n=20'/>"
+                + "</OpenSearchDescription>";
+        assertEquals("https://library.example:9443/catalog/find?q=a%2Fb&n=20",
+                source.describe(BASE, desc, "a/b"));
+        assertThrows(IOException.class, () -> source.describe(BASE, desc.replace("{language?}", "{unknown}"), "q"));
+        assertThrows(IOException.class, () -> source.describe(BASE, desc.replace("find?", "//other.example/?"), "q"));
+    }
+
+    @Test public void resolvesInheritedXmlBaseWithoutLeavingLibrary() throws Exception {
+        String xml = "<feed xml:base='/public/'><link rel='next' href='next'/>"
+                + entry(link("", "1.epub").replace("<link ", "<link xml:base='files/' "))
+                .replace("<entry>", "<entry xml:base='shelf/'>") + "</feed>";
+        Opds.Page page = source.parse(BASE, xml, "林奇", true);
+        assertEquals("https://library.example:9443/public/next", page.next);
+        assertEquals("https://library.example:9443/public/shelf/files/1.epub", page.books.get(0).url());
+        Opds.Page offsite = source.parse(BASE, xml.replace("/public/", "//other.example/"), "林奇", true);
+        assertNull(offsite.next);
+        assertTrue(offsite.books.isEmpty());
+    }
+
     @Test public void excludesUnsafeDownloadsAndIndirectAcquisition() throws Exception {
         String bad = link("/sample", "sample") + link("/buy", "purchase") + link("/borrow", "loan")
                 + link("", "//evil.example/book") + link("", "https://library.example/book")
