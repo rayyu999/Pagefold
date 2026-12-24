@@ -1,0 +1,36 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<feed xmlns="http://www.w3.org/2005/Atom" xmlns:pf="urn:pagefold:catalog">
+  <title>折角 · 财经与管理</title>
+  <id>urn:pagefold:finance</id>
+  <updated>2026-12-24T00:00:00Z</updated>
+  <entry>
+    <id>urn:pagefold:regular-investing-zh-3</id>
+    <updated>2026-12-24T00:00:00Z</updated>
+    <title>定投改变命运（第三版）</title>
+    <author><name>李笑来</name></author>
+    <category term="投资 理财 财经 金融 定投 财富"/>
+    <link rel="http://opds-spec.org/acquisition/open-access" type="application/epub+zip"
+          href="https://raw.githubusercontent.com/xiaolai/regular-investing-in-box/13c3022e8e68dd147423a1160475c10bf9637900/docs/epub/OnRegularInvesting_cn.epub"
+          length="14156748" pf:blob="8dbd94efae5f2e3278375414513e73edce64b08b" pf:source="作者书库"/>
+  </entry>
+  <entry>
+    <id>urn:pagefold:ren-zhengfei</id>
+    <updated>2026-12-24T00:00:00Z</updated>
+    <title>任正非文集</title>
+    <author><name>任正非</name></author>
+    <category term="华为 管理 商业 财经 企业"/>
+    <link rel="http://opds-spec.org/acquisition" type="application/epub+zip"
+          href="https://raw.githubusercontent.com/ruanyf/free-books/a5b9cb8105ae5a7278b9fba5ad98eb2e915ab31b/docs/%E4%BB%BB%E6%AD%A3%E9%9D%9E%E6%96%87%E9%9B%86.epub"
+          length="1880192" pf:blob="5c79e2bd738f1e52754bb8bf72e54d9ead903b68" pf:source="阮一峰免费书目"/>
+  </entry>
+  <entry>
+    <id>urn:pagefold:how-to-get-rich</id>
+    <updated>2026-12-24T00:00:00Z</updated>
+    <title>How to Get Rich（英文）</title>
+    <author><name>Naval Ravikant</name></author>
+    <category term="纳瓦尔 拉维坎特 如何致富 投资 理财 财富 财经"/>
+    <link rel="http://opds-spec.org/acquisition" type="application/epub+zip"
+          href="https://raw.githubusercontent.com/ruanyf/free-books/a5b9cb8105ae5a7278b9fba5ad98eb2e915ab31b/docs/How%20to%20get%20rich%20-%20Naval%20Ravikant.epub"
+          length="163788" pf:blob="bb0cf5125672f1bfaa0ec36e134c1dfc68870986" pf:source="阮一峰免费书目"/>
+  </entry>
+</feed>

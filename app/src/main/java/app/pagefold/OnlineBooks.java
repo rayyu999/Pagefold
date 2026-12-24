@@ -7,45 +7,50 @@ import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 import java.util.*;
 
-/** Book names are data. Only the two configured services supply addresses. */
+/** Book names are data. Platform links never become download entries. */
 final class OnlineBooks {
     private static final String CATALOG = "https://raw.githubusercontent.com/JINGBODAI/ChineseClassicaPublicBooks/"
             + "d7f74662e9fd2ca4f604efa71b9edc89f666e0bc/";
     private static final String WIKI = "https://zh.wikisource.org/w/api.php?action=query&format=json"
             + "&formatversion=2&list=search&srnamespace=0&srprop=&srlimit=12";
 
-    static final class Entry {
-        final String title, key, blob;
-        final long size;
+    enum Kind { CHUANSHUO, WIKI, PINNED, OPDS }
 
-        private Entry(String title, String key, long size, String blob) {
+    static final class Entry {
+        final Kind kind;
+        final String title, author, key, blob;
+        final long size;
+        private final String source, url;
+
+        Entry(Kind kind, String title, String author, String source, String url, String key, long size, String blob) {
+            this.kind = kind;
             this.title = title;
+            this.author = author;
+            this.source = source;
+            this.url = url;
             this.key = key;
             this.size = size;
             this.blob = blob;
         }
 
-        String source() { return blob == null ? "中文维基文库" : "传硕公版书"; }
+        String source() { return source; }
+        String url() { return url; }
 
         // Keep credits and contents in the book. Only change the initial reading position.
         int firstPage(Book book) {
             List<Book.Chapter> chapters = book.chapters;
             if (chapters.size() < 2) return 0;
-            if (blob != null) {
+            if (kind == Kind.CHUANSHUO) {
                 int i = "关于我们".equals(chapters.get(0).title) ? 1 : 0;
                 if ("目录".equals(chapters.get(i).title)) i++;
                 return i < chapters.size() ? chapters.get(i).start : 0;
             }
+            if (kind != Kind.WIKI) return 0;
             String first = book.text.substring(0, Math.min(chapters.get(1).start, 256));
             if (first.contains("从维基文库导出") || first.contains("從維基文庫匯出")) {
                 return chapters.get(1).start;
             }
             return 0;
-        }
-
-        String url() {
-            if (blob != null) return CATALOG + encode(title) + ".epub";
-            return "https://ws-export.wmcloud.org/?lang=zh&page=" + encode(title) + "&format=epub";
         }
     }
 
@@ -62,7 +67,7 @@ final class OnlineBooks {
         return text.replace('　', ' ').replace("《", "").replace("》", "").trim();
     }
 
-    private static String encode(String value) {
+    static String encode(String value) {
         try {
             return URLEncoder.encode(value, "UTF-8").replace("+", "%20");
         } catch (UnsupportedEncodingException impossible) {
@@ -89,7 +94,8 @@ final class OnlineBooks {
                     throw new IOException("传硕书目格式异常");
                 }
                 if (!parts[0].contains(term) && !parts[1].contains(term)) continue;
-                Entry book = new Entry(parts[0], "cs." + parts[3], Long.parseLong(parts[2]), parts[3]);
+                Entry book = new Entry(Kind.CHUANSHUO, parts[0], "", "传硕公版书",
+                        CATALOG + encode(parts[0]) + ".epub", "cs." + parts[3], Long.parseLong(parts[2]), parts[3]);
                 if (parts[0].equals(term) || parts[1].equals(term)) result.add(0, book);
                 else result.add(book);
             }
@@ -110,7 +116,9 @@ final class OnlineBooks {
                 String title = row.optString("title", "").trim();
                 if (id < 1 || title.isEmpty() || title.length() > 255 || title.contains("消歧義")
                         || title.contains("消歧义") || !seen.add(id)) continue;
-                hits.add(new Entry(title, "ws.zh." + id, -1, null));
+                hits.add(new Entry(Kind.WIKI, title, "", "中文维基文库",
+                        "https://ws-export.wmcloud.org/?lang=zh&page=" + encode(title) + "&format=epub",
+                        "ws.zh." + id, -1, null));
             }
             JSONObject more = doc.optJSONObject("continue");
             return new Page(hits, more == null ? -1 : more.optInt("sroffset", -1));

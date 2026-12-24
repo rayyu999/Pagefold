@@ -6,7 +6,7 @@ import java.nio.charset.StandardCharsets;
 import java.security.*;
 import java.util.concurrent.TimeUnit;
 
-/** One cancellable search or EPUB transfer. No caller-supplied URLs or storage paths. */
+/** One cancellable search or EPUB transfer. Each request validates its source before connecting. */
 final class BookDownload {
     private static final int LIMIT = 32 * BookImporter.MIB;
     private volatile boolean cancelled;
@@ -23,7 +23,10 @@ final class BookDownload {
     }
 
     private HttpURLConnection connect(String url, int timeout) throws IOException {
-        HttpURLConnection c = (HttpURLConnection) new URL(url).openConnection();
+        check();
+        URL target = new URL(url);
+        if (!"https".equals(target.getProtocol()) || target.getUserInfo() != null) throw new IOException("书源地址无效");
+        HttpURLConnection c = (HttpURLConnection) target.openConnection();
         c.setInstanceFollowRedirects(false);
         c.setUseCaches(false);
         c.setConnectTimeout(10000);
@@ -43,15 +46,36 @@ final class BookDownload {
         return c.getInputStream();
     }
 
-    OnlineBooks.Page search(String name, int offset) throws IOException {
-        HttpURLConnection c = connect(OnlineBooks.searchUrl(name, offset), 15000);
+    private String text(String url, int limit) throws IOException {
+        HttpURLConnection c = connect(url, 15000);
         try (InputStream in = response(c); ByteArrayOutputStream data = new ByteArrayOutputStream()) {
-            transfer(in, data, 512 * 1024, 25, null);
-            return OnlineBooks.wiki(data.toString("UTF-8"));
+            transfer(in, data, limit, 25, null);
+            return data.toString("UTF-8");
         } finally {
             active = null;
             c.disconnect();
         }
+    }
+
+    OnlineBooks.Page search(String name, int offset) throws IOException {
+        return OnlineBooks.wiki(text(OnlineBooks.searchUrl(name, offset), 512 * 1024));
+    }
+
+    java.util.List<PlatformBooks.Item> platform(String name) throws IOException {
+        return PlatformBooks.parse(text(PlatformBooks.searchUrl(name), BookImporter.MIB));
+    }
+
+    Opds.Page catalog(Opds source, String term, String next) throws IOException {
+        String url = next == null ? source.start(term) : next;
+        boolean discover = next == null && url.equals(source.address);
+        Opds.Page page = source.parse(url, text(url, 2 * BookImporter.MIB), term, discover);
+        String search = page.search;
+        if (search == null && page.description != null) {
+            search = source.describe(page.description, text(page.description, 128 * 1024), term);
+        }
+        // Discovery only runs on the initial catalog, never on results or next pages.
+        if (search == null || search.equals(url)) return page;
+        return source.parse(search, text(search, 2 * BookImporter.MIB), term, false);
     }
 
     Book fetch(OnlineBooks.Entry entry, File cache) throws IOException {
