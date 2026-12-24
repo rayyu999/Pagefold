@@ -3,6 +3,7 @@ package app.pagefold;
 import android.graphics.Typeface;
 import android.text.InputFilter;
 import android.text.InputType;
+import android.text.TextUtils;
 import android.view.*;
 import android.view.inputmethod.EditorInfo;
 import android.view.inputmethod.InputMethodManager;
@@ -245,6 +246,8 @@ final class BookSearchView extends LinearLayout {
         pad(item, 2, 12, 0, 12);
         LinearLayout info = column(host);
         TextView title = text(host, entry.title, 17, colors.ink);
+        title.setMaxLines(3);
+        title.setEllipsize(TextUtils.TruncateAt.END);
         title.setTypeface(SERIF, Typeface.BOLD);
         info.addView(title);
         space(info, 6);
@@ -254,8 +257,8 @@ final class BookSearchView extends LinearLayout {
         TextView open = link(id == null ? "下载并导入" : "继续阅读", () -> {
             if (download != null) return;
             hideKeyboard();
-            if (id == null) startDownload(entry);
-            else host.open(id, -1);
+            if (library.onlineId(entry) == null) startDownload(entry);
+            else host.openOnline(entry);
         });
         open.setContentDescription(open.getText() + "《" + entry.title + "》，" + entry.source());
         open.setEnabled(download == null);
@@ -265,6 +268,12 @@ final class BookSearchView extends LinearLayout {
         View divider = new View(host);
         divider.setBackgroundColor(colors.line);
         results.addView(divider, lp(host, MATCH, 1));
+    }
+
+    void offerDownload() {
+        notice.removeAllViews();
+        notice.addView(text(host, "本地副本无法读取，请重新下载。", 14, colors.muted), flex(host, 48));
+        render();
     }
 
     private void startDownload(OnlineBooks.Entry entry) {

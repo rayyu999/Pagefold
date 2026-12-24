@@ -55,8 +55,7 @@ public final class MainActivity extends Activity {
             scrollPosition = saved.getInt("shelfScroll");
             showSearch();
             search.setQuery(saved.getString("search"));
-        }
-        else if (saved != null && saved.getBoolean("settings")) {
+        } else if (saved != null && saved.getBoolean("settings")) {
             scrollPosition = saved.getInt("shelfScroll");
             showSettings();
         } else showShelf();
@@ -97,10 +96,17 @@ public final class MainActivity extends Activity {
         root.addView(search);
     }
 
+    void openOnline(OnlineBooks.Entry entry) {
+        load("正在打开", () -> library.openOnline(entry), book -> {
+            if (book == null) search.offerDownload();
+            else read(book, -1);
+        });
+    }
+
     void importDownload(OnlineBooks.Entry entry, Book book) {
         load("正在加入书架", () -> library.addOnline(entry, book), saved -> {
             scrollPosition = 0;
-            read(saved, -1);
+            read(saved, library.state(saved.id).opened == 0 ? entry.firstPage(saved) : -1);
         });
     }
 

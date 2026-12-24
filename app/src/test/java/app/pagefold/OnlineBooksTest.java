@@ -63,4 +63,19 @@ public class OnlineBooksTest {
         assertThrows(IOException.class, () -> OnlineBooks.catalog(
                 new ByteArrayInputStream(bad.getBytes(StandardCharsets.UTF_8)), "bad"));
     }
+
+    @Test public void firstOpenSkipsKnownFrontMatterButPreservesTheOriginalChapters() throws Exception {
+        OnlineBooks.Entry title = catalog("红楼梦").get(0);
+        Book novel = new Book("id", "红楼梦", "", "关于我们\n目录\n第一回", Arrays.asList(
+                new Book.Chapter("关于我们", 0), new Book.Chapter("目录", 5), new Book.Chapter("第一回", 8)));
+        assertEquals(8, title.firstPage(novel));
+        assertEquals(3, novel.chapters.size());
+        OnlineBooks.Entry wiki = OnlineBooks.wiki("{\"query\":{\"search\":[{\"ns\":0,\"pageid\":1,"
+                + "\"title\":\"荷塘月色\"}]}}").books.get(0);
+        String cover = "荷塘月色\n以2026年12月24日从维基文库导出\n";
+        Book essay = new Book("id", "荷塘月色", "", cover + "正文", Arrays.asList(
+                new Book.Chapter("荷塘月色", 0), new Book.Chapter("荷塘月色", cover.length())));
+        assertEquals(cover.length(), wiki.firstPage(essay));
+        assertEquals(0, wiki.firstPage(BookImporter.plain("id", "诗", "", "一首诗")));
+    }
 }

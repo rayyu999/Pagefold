@@ -27,6 +27,22 @@ final class OnlineBooks {
 
         String source() { return blob == null ? "中文维基文库" : "传硕公版书"; }
 
+        // Keep credits and contents in the book. Only change the initial reading position.
+        int firstPage(Book book) {
+            List<Book.Chapter> chapters = book.chapters;
+            if (chapters.size() < 2) return 0;
+            if (blob != null) {
+                int i = "关于我们".equals(chapters.get(0).title) ? 1 : 0;
+                if ("目录".equals(chapters.get(i).title)) i++;
+                return i < chapters.size() ? chapters.get(i).start : 0;
+            }
+            String first = book.text.substring(0, Math.min(chapters.get(1).start, 256));
+            if (first.contains("从维基文库导出") || first.contains("從維基文庫匯出")) {
+                return chapters.get(1).start;
+            }
+            return 0;
+        }
+
         String url() {
             if (blob != null) return CATALOG + encode(title) + ".epub";
             return "https://ws-export.wmcloud.org/?lang=zh&page=" + encode(title) + "&format=epub";

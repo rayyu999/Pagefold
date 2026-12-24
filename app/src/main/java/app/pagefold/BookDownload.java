@@ -106,7 +106,7 @@ final class BookDownload {
                 if (!entry.blob.equals(hex.toString())) throw new IOException("书籍文件与书目不符，请重试");
             }
             check();
-            Book parsed = BookImporter.read(file, entry.title + ".epub");
+            Book parsed = BookImporter.readDownload(file, entry.title);
             check();
             return parsed;
         } finally {

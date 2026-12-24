@@ -21,6 +21,14 @@ final class BookImporter {
             + "|(?:chapter|part|book)\\h+[0-9ivxlcdm]+.{0,60}|前言|序章|序言|楔子|尾声|后记|引子)\\h*$");
 
     static Book read(File file, String name) throws IOException {
+        return read(file, name, false);
+    }
+
+    static Book readDownload(File file, String title) throws IOException {
+        return read(file, title + ".epub", true);
+    }
+
+    private static Book read(File file, String name, boolean downloaded) throws IOException {
         String lower = name.toLowerCase(Locale.ROOT);
         boolean epub = lower.endsWith(".epub");
         if (!epub && !lower.endsWith(".txt")) throw new IOException("请选择 TXT 或 EPUB 文件");
@@ -31,10 +39,24 @@ final class BookImporter {
         if (title.isEmpty()) title = "未命名的书";
         if (!epub) return plain(id, title, "", decode(Files.readAllBytes(file.toPath())));
         try (ZipFile zip = new ZipFile(file)) {
+            if (downloaded) verifyEpubType(zip);
             return new Archive(zip).parse(id, title);
         } catch (ZipException | IllegalArgumentException e) {
             throw new IOException("EPUB 文件已损坏或已加密", e);
         }
+    }
+
+    private static void verifyEpubType(ZipFile zip) throws IOException {
+        byte[] expected = "application/epub+zip".getBytes(StandardCharsets.US_ASCII);
+        ZipEntry entry = zip.getEntry("mimetype");
+        if (entry != null && entry.getSize() == expected.length) {
+            try (DataInputStream in = new DataInputStream(zip.getInputStream(entry))) {
+                byte[] actual = new byte[expected.length];
+                in.readFully(actual);
+                if (in.read() == -1 && Arrays.equals(actual, expected)) return;
+            }
+        }
+        throw new IOException("书源未返回有效的 EPUB 文件");
     }
 
     static Book plain(String id, String title, String author, String content) throws IOException {
@@ -167,7 +189,8 @@ final class BookImporter {
                 if (++refs > 5000) throw new IOException("EPUB 目录过长");
                 Element item = manifest.get(ref.attr("idref"));
                 if (item == null) throw new IOException("EPUB 目录引用不完整");
-                if (!item.attr("media-type").contains("html")) continue;
+                String mime = item.attr("media-type").trim();
+                if (!"application/xhtml+xml".equalsIgnoreCase(mime) && !"text/html".equalsIgnoreCase(mime)) continue;
                 Document page = document(path(folder, item.attr("href")), false);
                 Element body = page.body();
                 body.select("script,style,svg,iframe,noscript,object,template,[hidden]").remove();

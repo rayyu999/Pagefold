@@ -119,7 +119,21 @@ final class Library {
         return prefs.getString("online." + entry.key, null);
     }
 
+    Book openOnline(OnlineBooks.Entry entry) {
+        String id = onlineId(entry);
+        if (id == null) return null;
+        try {
+            return open(id);
+        } catch (IOException corrupt) {
+            prefs.edit().remove("online." + entry.key).apply();
+            return null;
+        }
+    }
+
     Book addOnline(OnlineBooks.Entry entry, Book book) throws IOException {
+        // All activities commit on MainActivity.IO. Another window may have finished first.
+        Book existing = openOnline(entry);
+        if (existing != null) return existing;
         Book saved = add(book);
         // Two exports of the same Wiki page may differ in their ZIP timestamps.
         prefs.edit().putString("online." + entry.key, saved.id).apply();
