@@ -163,6 +163,7 @@ final class BookImporter {
             StringBuilder text = new StringBuilder();
             int refs = 0;
             for (Element ref : entries(opf, "spine", "itemref")) {
+                if (Thread.currentThread().isInterrupted()) throw new InterruptedIOException();
                 if (++refs > 5000) throw new IOException("EPUB 目录过长");
                 Element item = manifest.get(ref.attr("idref"));
                 if (item == null) throw new IOException("EPUB 目录引用不完整");

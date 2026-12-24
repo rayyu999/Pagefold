@@ -101,15 +101,29 @@ final class Library {
                     out.write(buffer, 0, n);
                 }
             }
-            Book book = BookImporter.read(tmp, name);
-            if (bookFile(book.id).getBaseFile().exists()) {
-                try { return open(book.id); } catch (IOException ignored) { /* Repair damaged copy. */ }
-            }
-            store(book);
-            return book;
+            return add(BookImporter.read(tmp, name));
         } finally {
             tmp.delete();
         }
+    }
+
+    private Book add(Book book) throws IOException {
+        if (bookFile(book.id).getBaseFile().exists()) {
+            try { return open(book.id); } catch (IOException ignored) { /* Repair damaged copy. */ }
+        }
+        store(book);
+        return book;
+    }
+
+    String onlineId(OnlineBooks.Entry entry) {
+        return prefs.getString("online." + entry.key, null);
+    }
+
+    Book addOnline(OnlineBooks.Entry entry, Book book) throws IOException {
+        Book saved = add(book);
+        // Two exports of the same Wiki page may differ in their ZIP timestamps.
+        prefs.edit().putString("online." + entry.key, saved.id).apply();
+        return saved;
     }
 
     private void installSamples() throws IOException {
