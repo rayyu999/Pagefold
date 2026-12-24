@@ -24,15 +24,17 @@
 
 ### Task 1: 目录与搜索
 
-- [ ] 在 OnlineBooksTest.java 添加书名匹配、同名版本、分页、命名空间、异常 JSON 和参数编码用例。
-- [ ] 校验仓库固定提交的 199 条书目，写入 app/src/main/assets/ 下的目录文件。OnlineBooks.java 生成两个来源的查询结果、稳定标识和下载地址。检查真实响应样本。
+- [x] 在 OnlineBooksTest.java 添加书名匹配、同名版本、分页、命名空间、异常 JSON 和参数编码用例。
+- [x] 校验仓库固定提交的 199 条书目，写入 app/src/main/assets/ 下的目录文件。OnlineBooks.java 生成两个来源的查询结果、稳定标识和下载地址。检查真实响应样本。
 
 ### Task 2: 下载和入库
 
-- [ ] 在 BookDownloadTest.java 验证内容长度、超限、错误文件、取消及临时文件清理。覆盖真实书目与文件不符的情况。
-- [ ] 在 BookDownload.java 限制请求、响应和临时文件。Library.java 复用 BookImporter.read 与原子保存。通过来源和书籍 ID 关联本地记录。验证重复打开及本地导入。
+- [x] 在 BookDownloadTest.java 验证内容长度、超限、错误文件、取消及临时文件清理。覆盖真实书目与文件不符的情况。
+- [x] 在 BookDownload.java 限制请求、响应和临时文件。Library.java 复用 BookImporter.read 与原子保存。通过来源和书籍 ID 关联本地记录。验证重复打开及本地导入。
 
 ### Task 3: 界面与验收
 
-- [ ] 在 ShelfView.java 和 MainActivity.java 接入搜书及返回。BookSearchView.java 显示两个来源、搜索状态、下载、取消和继续阅读。核对旧回调失效。
-- [ ] 更新 README.md、设备检查清单和联网说明。执行 git diff --check，核对 XML、资源及相对链接。检查远程 CI 的单测和 APK 构建。用独立环境检查搜索、下载导入、断网、离开和重复打开。
+- [x] 在 ShelfView.java 和 MainActivity.java 接入搜书及返回。BookSearchView.java 显示两个来源、搜索状态、下载、取消和继续阅读。核对旧回调失效。
+- [x] 更新 README.md、设备检查清单和联网说明。执行 git diff --check，核对 XML、资源及相对链接。检查远程 CI 的单测和 APK 构建。用独立环境检查搜索、下载导入、断网、离开和重复打开。
+
+[构建和设备验证记录](../../verification.md)
