@@ -18,17 +18,37 @@ public class BookDownloadTest {
     }
 
     private static byte[] book() throws IOException {
+        return book("application/epub+zip", "application/xhtml+xml");
+    }
+
+    private static byte[] book(String mime, String type) throws IOException {
         ByteArrayOutputStream out = new ByteArrayOutputStream();
         try (ZipOutputStream zip = new ZipOutputStream(out)) {
+            zip.putNextEntry(new ZipEntry("mimetype"));
+            zip.write(mime.getBytes(StandardCharsets.US_ASCII));
             zip.putNextEntry(new ZipEntry("META-INF/container.xml"));
             zip.write("<container><rootfiles><rootfile full-path='a.opf'/></rootfiles></container>".getBytes(StandardCharsets.UTF_8));
             zip.putNextEntry(new ZipEntry("a.opf"));
-            zip.write(("<package><manifest><item id='a' href='a.xhtml' media-type='application/xhtml+xml'/>"
+            zip.write(("<package><manifest><item id='a' href='a.xhtml' media-type='" + type + "'/>"
                     + "</manifest><spine><itemref idref='a'/></spine></package>").getBytes(StandardCharsets.UTF_8));
             zip.putNextEntry(new ZipEntry("a.xhtml"));
             zip.write("<html><body><h1>故乡</h1><p>小河。</p></body></html>".getBytes(StandardCharsets.UTF_8));
         }
         return out.toByteArray();
+    }
+
+    @Test public void rejectsMisleadingContainerType() throws Exception {
+        byte[] zip = book("text/plain", "application/xhtml+xml");
+        assertThrows(IOException.class, () -> new BookDownload().readEpub(
+                new ByteArrayInputStream(zip), zip.length, wiki(), temp.getRoot()));
+        assertEquals(0, temp.getRoot().list().length);
+    }
+
+    @Test public void rejectsNonHtmlContentWithAnHtmlSuffix() throws Exception {
+        byte[] zip = book("application/epub+zip", "text/nothtml");
+        assertThrows(IOException.class, () -> new BookDownload().readEpub(
+                new ByteArrayInputStream(zip), zip.length, wiki(), temp.getRoot()));
+        assertEquals(0, temp.getRoot().list().length);
     }
 
     @Test public void importsAnExportWithUnknownLengthAndDeletesTemporaryFiles() throws Exception {
