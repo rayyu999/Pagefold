@@ -41,12 +41,13 @@ final class BookSearchView extends LinearLayout {
         final List<OnlineBooks.Entry> books = new ArrayList<>();
         final Set<String> visited = new HashSet<>();
         String next, error;
-        int offset;
+        int offset, visible;
         boolean loading;
 
         Section(Opds source) { this.source = source; }
         String name() { return source == null ? "中文维基文库" : source.name; }
-        boolean more() { return source == null ? offset >= 0 : next != null; }
+        boolean more() { return visible < books.size() || (source == null ? offset >= 0 : next != null); }
+        void revealBatch() { visible = Math.min(visible + 50, books.size()); }
     }
 
     private static final class Job {
@@ -304,6 +305,10 @@ final class BookSearchView extends LinearLayout {
 
     private void more(Section section) {
         if (section.loading) return;
+        if (section.visible < section.books.size()) {
+            section.revealBatch();
+            return;
+        }
         section.error = null;
         section.loading = true;
         String name = term;
@@ -316,7 +321,8 @@ final class BookSearchView extends LinearLayout {
         } else {
             String next = section.next;
             lookup(client -> client.catalog(section.source, name, next), page -> {
-                section.visited.add(next == null ? section.source.start(name) : next);
+                if (next == null) section.visited.add(section.source.start(name));
+                section.visited.add(page.url);
                 section.next = section.visited.contains(page.next) ? null : page.next;
                 append(section, page.books);
             }, error -> failed(section, error));
@@ -328,6 +334,7 @@ final class BookSearchView extends LinearLayout {
         Set<String> keys = new HashSet<>();
         for (OnlineBooks.Entry entry : section.books) keys.add(entry.key);
         for (OnlineBooks.Entry entry : entries) if (keys.add(entry.key)) section.books.add(entry);
+        section.revealBatch();
         render();
     }
 
@@ -363,7 +370,7 @@ final class BookSearchView extends LinearLayout {
     }
 
     private void renderSection(Section section) {
-        for (OnlineBooks.Entry entry : section.books) addBook(entry);
+        for (int i = 0; i < section.visible; i++) addBook(section.books.get(i));
         if (section.error != null) {
             note(section.name() + " · " + section.error);
             results.addView(link("重试", () -> { more(section); render(); }), lp(host, MATCH, 48));
