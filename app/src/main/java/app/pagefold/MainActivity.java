@@ -18,6 +18,7 @@ public final class MainActivity extends Activity {
     private ReaderView reader;
     private ShelfView shelf;
     private SettingsView settings;
+    private BookSearchView search;
     private boolean busy;
     private Uri pendingImport;
     private int scrollPosition;
@@ -50,6 +51,11 @@ public final class MainActivity extends Activity {
         if (saved != null) pendingImport = saved.getParcelable("pendingImport");
         String current = saved == null ? null : saved.getString("reader");
         if (current != null) open(current, -1);
+        else if (saved != null && saved.containsKey("search")) {
+            scrollPosition = saved.getInt("shelfScroll");
+            showSearch();
+            search.setQuery(saved.getString("search"));
+        }
         else if (saved != null && saved.getBoolean("settings")) {
             scrollPosition = saved.getInt("shelfScroll");
             showSettings();
@@ -59,6 +65,7 @@ public final class MainActivity extends Activity {
     @Override protected void onSaveInstanceState(Bundle state) {
         state.putBoolean("settings", settings != null);
         state.putInt("shelfScroll", scrollPosition);
+        if (search != null) state.putString("search", search.queryText());
         if (reader != null) state.putString("reader", reader.book.id);
         if (pendingImport != null) state.putParcelable("pendingImport", pendingImport);
         super.onSaveInstanceState(state);
@@ -81,6 +88,22 @@ public final class MainActivity extends Activity {
         getWindow().getDecorView().setSystemUiVisibility(flags);
     }
 
+    void showSearch() {
+        if (busy || search != null) return;
+        if (shelf != null) scrollPosition = shelf.getScrollY();
+        root.removeAllViews();
+        shelf = null;
+        search = new BookSearchView(this, library);
+        root.addView(search);
+    }
+
+    void importDownload(OnlineBooks.Entry entry, Book book) {
+        load("正在加入书架", () -> library.addOnline(entry, book), saved -> {
+            scrollPosition = 0;
+            read(saved, -1);
+        });
+    }
+
     void showSettings() {
         if (busy || settings != null) return;
         if (shelf != null) scrollPosition = shelf.getScrollY();
@@ -92,6 +115,10 @@ public final class MainActivity extends Activity {
 
     void showShelf() {
         if (busy) return;
+        if (search != null) {
+            root.removeAllViews();
+            search = null;
+        }
         if (settings != null) {
             settings.cancel();
             settings = null;
@@ -111,6 +138,7 @@ public final class MainActivity extends Activity {
     }
 
     private void read(Book book, int position) {
+        search = null;
         if (shelf != null) {
             scrollPosition = shelf.getScrollY();
             shelf = null;
@@ -197,7 +225,7 @@ public final class MainActivity extends Activity {
 
     private void back() {
         if (busy) return;
-        if (settings != null) {
+        if (settings != null || search != null) {
             showShelf();
         } else if (reader != null) {
             if (!reader.back()) showShelf();

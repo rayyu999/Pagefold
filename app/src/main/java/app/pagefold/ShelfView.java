@@ -27,6 +27,7 @@ final class ShelfView extends ScrollView {
         TextView heading = title(host, "书架", 30, colors.ink);
         heading.setTypeface(Typeface.DEFAULT_BOLD);
         top.addView(heading, flex(host, WRAP));
+        top.addView(button(host, R.drawable.g_search, "搜书", colors.ink, host::showSearch));
         LinearLayout add = row(host);
         pad(add, 10, 0, 6, 0);
         add.addView(icon(host, R.drawable.g_add, colors.accent), lp(host, 21, 21));

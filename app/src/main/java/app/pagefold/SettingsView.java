@@ -97,7 +97,7 @@ final class SettingsView extends ScrollView {
         section("阅读偏好");
         content.addView(new ReadingOptions(host, library, this::render));
         space(content, 17);
-        TextView note = text(host, "仅在手动检查或下载更新时连接 GitHub。书籍和阅读记录保存在本机。", 12, colors.muted);
+        TextView note = text(host, "搜书时将书名发送给中文维基文库。下载书籍或检查更新时连接相应服务。书架和阅读记录保存在本机。", 12, colors.muted);
         note.setLineSpacing(dp(host, 4), 1);
         content.addView(note);
         if (scroll > 0) post(() -> scrollTo(0, scroll));
