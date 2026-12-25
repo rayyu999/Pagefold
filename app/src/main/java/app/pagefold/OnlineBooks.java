@@ -24,6 +24,16 @@ final class OnlineBooks {
     private static final Pattern GUTENBERG_ID = Pattern.compile(
             "^(?:https?://www\\.gutenberg\\.org)?/ebooks/([1-9][0-9]{0,7})\\.opds$");
     private static final Pattern DOWNLOADS_TEXT = Pattern.compile("(?i)[0-9,]+\\s+downloads?");
+    private static final String WIKI_EXCLUDE =
+            " -intitle:判决书 -intitle:裁定书 -intitle:调解书 -intitle:决定书 -intitle:纠纷";
+    private static final Pattern LEGAL_QUERY = Pattern.compile(
+            "判决|判決|裁定|调解|調解|起诉|起訴|裁决|裁決|纠纷|糾紛|通知书|通知書|决定书|決定書|"
+            + "抗诉|抗訴|答辩状|答辯狀|批复|批復|批複|复函|複函|专项整治|專項整治");
+    private static final Pattern WIKI_NOISE = Pattern.compile(
+            "判决书|判決書|裁定书|裁定書|调解书|調解書|起诉书|起訴書|裁决书|裁決書|抗诉书|抗訴書|"
+            + "答辩状|答辯狀|决定书|決定書|通知书|通知書|纠纷|糾紛|专项整治|專項整治|"
+            + "(?:关于|關於).+(?:的通知|的批复|的批復|的批複|的复函|的複函|的意见|的意見|"
+            + "的公告|的通告|的决定|的決定|的办法|的辦法|的规定|的規定|的方案)");
 
     enum Kind { CHUANSHUO, WIKI, PINNED, OPDS, GUTENBERG, SHU }
 
@@ -108,7 +118,9 @@ final class OnlineBooks {
     static String searchUrl(String name, int offset) {
         String title = query(name).replace('"', ' ').trim();
         if (title.isEmpty() || title.length() > 100 || offset < 0) throw new IllegalArgumentException("请输入书名");
-        return WIKI + "&sroffset=" + offset + "&srsearch=" + encode("intitle:\"" + title + "\"");
+        String search = "intitle:\"" + title + "\"";
+        if (!LEGAL_QUERY.matcher(title).find()) search += WIKI_EXCLUDE;
+        return WIKI + "&sroffset=" + offset + "&srsearch=" + encode(search);
     }
 
     // Each row holds the original filename stem, traditional alias, byte count and Git blob ID.
@@ -134,24 +146,31 @@ final class OnlineBooks {
     }
 
     static Page wiki(String json) throws IOException {
+        return wiki(json, "");
+    }
+
+    static Page wiki(String json, String query) throws IOException {
         try {
             JSONObject doc = new JSONObject(json);
             JSONArray rows = doc.getJSONObject("query").getJSONArray("search");
             List<Entry> hits = new ArrayList<>();
             Set<Long> seen = new HashSet<>();
+            boolean allowLegal = query != null && LEGAL_QUERY.matcher(query).find();
             for (int i = 0; i < Math.min(rows.length(), 12); i++) {
                 JSONObject row = rows.optJSONObject(i);
                 if (row == null || row.optInt("ns", -1) != 0) continue;
                 long id = row.optLong("pageid", -1);
                 String title = row.optString("title", "").trim();
                 if (id < 1 || title.isEmpty() || title.length() > 255 || title.contains("消歧義")
-                        || title.contains("消歧义") || !seen.add(id)) continue;
+                        || title.contains("消歧义") || (!allowLegal && WIKI_NOISE.matcher(title).find())
+                        || !seen.add(id)) continue;
                 hits.add(new Entry(Kind.WIKI, title, "", "中文维基文库",
                         "https://ws-export.wmcloud.org/?lang=zh&page=" + encode(title) + "&format=epub",
                         "ws.zh." + id, -1, null));
             }
             JSONObject more = doc.optJSONObject("continue");
-            return new Page(hits, more == null ? -1 : more.optInt("sroffset", -1));
+            int next = hits.isEmpty() || more == null ? -1 : more.optInt("sroffset", -1);
+            return new Page(hits, next);
         } catch (JSONException e) {
             throw new IOException("暂时无法读取维基文库的搜索结果", e);
         }

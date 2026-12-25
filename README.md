@@ -2,9 +2,9 @@
 
 折角是 Android 8.0 及以上版本的离线电子书阅读器。应用内置六篇样书，支持导入 TXT 和文字型 EPUB，也可以在线搜书，下载后离线阅读。
 
-[下载 0.1.1-beta.5 APK](https://github.com/rayyu999/Pagefold/releases/download/v0.1.1-beta.5/Pagefold-0.1.1-beta.5.apk) · [SHA-256 校验文件](https://github.com/rayyu999/Pagefold/releases/download/v0.1.1-beta.5/Pagefold-0.1.1-beta.5.apk.sha256) · [发布说明](https://github.com/rayyu999/Pagefold/releases/tag/v0.1.1-beta.5) · [验证记录](docs/verification.md)
+[下载 0.1.1-beta.6 APK](https://github.com/rayyu999/Pagefold/releases/download/v0.1.1-beta.6/Pagefold-0.1.1-beta.6.apk) · [SHA-256 校验文件](https://github.com/rayyu999/Pagefold/releases/download/v0.1.1-beta.6/Pagefold-0.1.1-beta.6.apk.sha256) · [发布说明](https://github.com/rayyu999/Pagefold/releases/tag/v0.1.1-beta.6) · [验证记录](docs/verification.md)
 
-**预发布版，仅在 Android 15 模拟器上验证。** 已安装 0.1.1-beta.1 至 beta.4 的读者可直接覆盖升级。请保留原应用及其数据。如果已安装 0.1.0 调试版，请先保留原始书籍，记下阅读位置和折角，再卸载调试版。预发布版使用独立的发布签名，无法覆盖调试版。卸载会清除本机书架、阅读进度和折角。
+**预发布版，仅在 Android 15 模拟器上验证。** 已安装 0.1.1-beta.1 至 beta.5 的读者可直接覆盖升级。请保留原应用及其数据。如果已安装 0.1.0 调试版，请先保留原始书籍，记下阅读位置和折角，再卸载调试版。预发布版使用独立的发布签名，无法覆盖调试版。卸载会清除本机书架、阅读进度和折角。
 
 ## 在手机上试读
 
@@ -34,7 +34,7 @@
 | 财经与管理 | 李笑来的[《定投改变命运》第三版](https://github.com/xiaolai/regular-investing-in-box)，以及[阮一峰免费书目](https://github.com/ruanyf/free-books)中的《任正非文集》和英文版《How to Get Rich》 | 在本机匹配书目。选书后从 GitHub 下载 EPUB，核对大小和 Git 文件标识 |
 | [传硕公版书](https://github.com/JINGBODAI/ChineseClassicaPublicBooks/tree/d7f74662e9fd2ca4f604efa71b9edc89f666e0bc) | 199 条书目，支持简体和繁体书名 | 在本机匹配书名。选书后从 GitHub 下载 EPUB，核对大小和 Git 文件标识 |
 | 开源古籍库 | [`shjwudp/shu`](https://github.com/shjwudp/shu/tree/61aa02363241bcf32574708f1ff06ed698fb646b)（MIT 许可）469 部中文公版 TXT（≤ 8 MiB），支持简繁体书名和作者匹配 | 在本机匹配书目。选书后从 GitHub 下载 TXT，核对大小和 Git 文件标识 |
-| [中文维基文库](https://zh.wikisource.org/) | 在线按标题检索。可能包含全书、分卷和单篇 | 通过 [WS Export](https://wikisource.org/wiki/Wikisource:WS_Export) 生成 EPUB。内容和完整度取决于来源页 |
+| [中文维基文库](https://zh.wikisource.org/) | 在线按标题检索，默认过滤裁判文书和政务公告（主动搜索法律文书词时保留）。可能包含全书、分卷和单篇 | 通过 [WS Export](https://wikisource.org/wiki/Wikisource:WS_Export) 生成 EPUB。内容和完整度取决于来源页 |
 | [古登堡计划](https://www.gutenberg.org/) | 在线检索 7.5 万+ 公版电子书（英文为主，含经典经济金融与部分中文公版书） | 通过官方 OPDS 接口搜索，直链下载带封面的 EPUB 3（404 时回退到无图版 EPUB） |
 
 ### 添加自己的书库

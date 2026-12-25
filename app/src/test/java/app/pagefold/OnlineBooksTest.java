@@ -141,4 +141,32 @@ public class OnlineBooksTest {
         assertThrows(IOException.class, () -> OnlineBooks.shuCatalog(
                 new ByteArrayInputStream(tooBig.getBytes(StandardCharsets.UTF_8)), "大"));
     }
+
+    @Test public void filtersCourtVerdictsAndGovNoticesFromWikisourceUnlessExplicitlySearched() throws Exception {
+        String encodedExclude = OnlineBooks.encode("-intitle:判决书");
+        assertTrue(OnlineBooks.searchUrl("三体", 0).contains(encodedExclude));
+        assertFalse(OnlineBooks.searchUrl("民事判决书", 0).contains(encodedExclude));
+
+        String json = "{\"continue\":{\"sroffset\":12},\"query\":{\"search\":["
+                + "{\"pageid\":1,\"ns\":0,\"title\":\"荷塘月色\"},"
+                + "{\"pageid\":2,\"ns\":0,\"title\":\"某公司诉张三民事判决书\"},"
+                + "{\"pageid\":3,\"ns\":0,\"title\":\"执行裁定书\"},"
+                + "{\"pageid\":4,\"ns\":0,\"title\":\"關於開展某工作的通知\"},"
+                + "{\"pageid\":5,\"ns\":0,\"title\":\"网络信息专项整治\"}]}}";
+        OnlineBooks.Page page = OnlineBooks.wiki(json, "荷塘月色");
+        assertEquals(1, page.books.size());
+        assertEquals("荷塘月色", page.books.get(0).title);
+        assertEquals(12, page.next);
+
+        String onlyNoise = "{\"continue\":{\"sroffset\":12},\"query\":{\"search\":["
+                + "{\"pageid\":2,\"ns\":0,\"title\":\"某公司诉张三民事判决书\"},"
+                + "{\"pageid\":4,\"ns\":0,\"title\":\"關於開展某工作的通知\"}]}}";
+        OnlineBooks.Page empty = OnlineBooks.wiki(onlyNoise, "财经");
+        assertTrue(empty.books.isEmpty());
+        assertEquals(-1, empty.next);
+
+        OnlineBooks.Page legal = OnlineBooks.wiki(onlyNoise, "判决书");
+        assertEquals(2, legal.books.size());
+        assertEquals(12, legal.next);
+    }
 }

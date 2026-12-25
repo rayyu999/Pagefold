@@ -58,7 +58,7 @@ final class BookDownload {
     }
 
     OnlineBooks.Page search(String name, int offset) throws IOException {
-        return OnlineBooks.wiki(text(OnlineBooks.searchUrl(name, offset), 512 * 1024));
+        return OnlineBooks.wiki(text(OnlineBooks.searchUrl(name, offset), 512 * 1024), name);
     }
 
     OnlineBooks.GutenbergPage gutenberg(String name, String next) throws IOException {
