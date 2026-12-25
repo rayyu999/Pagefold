@@ -304,6 +304,18 @@ final class ReaderView extends FrameLayout implements PageView.Listener {
             if (!marks) list.setSelection(Math.max(0, chapter - 2));
             panel.addView(list, fill());
         }
+        if (!book.isSample()) {
+            if (marks && offsets.isEmpty()) panel.addView(new Space(host), fill());
+            View footerRule = new View(host);
+            footerRule.setBackgroundColor(colors.line);
+            panel.addView(footerRule, lp(host, MATCH, 1));
+            TextView remove = text(host, "从书架删除", 14, colors.dark ? colors.accent : 0xFFAC381F);
+            remove.setTypeface(BOLD);
+            remove.setGravity(Gravity.CENTER);
+            remove.setContentDescription("从书架删除《" + book.title + "》");
+            action(remove, 0, 0, () -> host.confirmDelete(book, true));
+            panel.addView(remove, lp(host, MATCH, 52));
+        }
         overlay(panel, new LayoutParams(Math.min(dp(host, 318), (int) (getWidth() * .86f)), MATCH, Gravity.START), true);
     }
 

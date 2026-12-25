@@ -113,4 +113,181 @@ public class BookImporterTest {
         }
         assertThrows(IOException.class, () -> BookImporter.read(input(bytes), "校验.epub"));
     }
+
+    private static void entryBytes(ZipOutputStream zip, String path, byte[] data) throws IOException {
+        zip.putNextEntry(new ZipEntry(path));
+        zip.write(data);
+        zip.closeEntry();
+    }
+
+    private static byte[] fakePng() {
+        return new byte[]{(byte) 0x89, 'P', 'N', 'G', 0x0D, 0x0A, 0x1A, 0x0A, 0, 0, 0, 13, 'I', 'H', 'D', 'R'};
+    }
+
+    private static byte[] fakeJpeg() {
+        return new byte[]{(byte) 0xFF, (byte) 0xD8, (byte) 0xFF, (byte) 0xE0, 0, 16, 'J', 'F', 'I', 'F', 0, 1, 1, 0};
+    }
+
+    private static byte[] flipCentralDirCrc(byte[] zipBytes, String name) {
+        byte[] target = name.getBytes(StandardCharsets.UTF_8);
+        for (int i = 0; i + 46 + target.length <= zipBytes.length; i++) {
+            if (zipBytes[i] == 'P' && zipBytes[i + 1] == 'K' && zipBytes[i + 2] == 1 && zipBytes[i + 3] == 2) {
+                int nameLen = (zipBytes[i + 28] & 0xFF) | ((zipBytes[i + 29] & 0xFF) << 8);
+                if (nameLen == target.length) {
+                    boolean match = true;
+                    for (int k = 0; k < nameLen; k++) {
+                        if (zipBytes[i + 46 + k] != target[k]) { match = false; break; }
+                    }
+                    if (match) {
+                        zipBytes[i + 16] ^= 1;
+                        return zipBytes;
+                    }
+                }
+            }
+        }
+        throw new AssertionError("Entry not found: " + name);
+    }
+
+    @Test public void extractsEpub3CoverImageProperty() throws Exception {
+        byte[] png = fakePng();
+        File file = dir.newFile();
+        try (ZipOutputStream zip = new ZipOutputStream(new FileOutputStream(file))) {
+            entry(zip, "META-INF/container.xml",
+                    "<container><rootfiles><rootfile full-path='EPUB/content.opf'/></rootfiles></container>");
+            entry(zip, "EPUB/content.opf", "<package><metadata/><manifest>"
+                    + "<item id='c' properties='svg cover-image' href='media/cover.png' media-type='image/png'/>"
+                    + "<item id='p' href='text/p.xhtml' media-type='application/xhtml+xml'/>"
+                    + "</manifest><spine><itemref idref='p'/></spine></package>");
+            entryBytes(zip, "EPUB/media/cover.png", png);
+            entry(zip, "EPUB/text/p.xhtml", "<html><body><p>正文</p></body></html>");
+        }
+        Book book = BookImporter.read(file, "epub3.epub");
+        assertArrayEquals(png, book.cover);
+        assertEquals("正文", book.text);
+    }
+
+    @Test public void extractsEpub2MetaCover() throws Exception {
+        byte[] jpg = fakeJpeg();
+        File file = dir.newFile();
+        try (ZipOutputStream zip = new ZipOutputStream(new FileOutputStream(file))) {
+            entry(zip, "META-INF/container.xml",
+                    "<container><rootfiles><rootfile full-path='content.opf'/></rootfiles></container>");
+            entry(zip, "content.opf", "<package><metadata><meta name='cover' content='cov'/></metadata><manifest>"
+                    + "<item id='cov' href='cover.jpeg' media-type='image/jpeg'/>"
+                    + "<item id='p' href='p.xhtml' media-type='application/xhtml+xml'/>"
+                    + "</manifest><spine><itemref idref='p'/></spine></package>");
+            entryBytes(zip, "cover.jpeg", jpg);
+            entry(zip, "p.xhtml", "<html><body><p>章节</p></body></html>");
+        }
+        assertArrayEquals(jpg, BookImporter.read(file, "epub2.epub").cover);
+    }
+
+    @Test public void extractsCoverFromGuideXhtmlSvgAndImg() throws Exception {
+        byte[] jpg = fakeJpeg();
+        File svgFile = dir.newFile();
+        try (ZipOutputStream zip = new ZipOutputStream(new FileOutputStream(svgFile))) {
+            entry(zip, "META-INF/container.xml",
+                    "<container><rootfiles><rootfile full-path='OEBPS/book.opf'/></rootfiles></container>");
+            entry(zip, "OEBPS/book.opf", "<package><manifest>"
+                    + "<item id='p' href='ch.xhtml' media-type='application/xhtml+xml'/>"
+                    + "</manifest><spine><itemref idref='p'/></spine>"
+                    + "<guide><reference type='cover' href='text/cover.xhtml'/></guide></package>");
+            entry(zip, "OEBPS/text/cover.xhtml", "<html><body><svg xmlns:xlink='http://www.w3.org/1999/xlink'>"
+                    + "<image xlink:href='../img/c.jpg'/></svg></body></html>");
+            entryBytes(zip, "OEBPS/img/c.jpg", jpg);
+            entry(zip, "OEBPS/ch.xhtml", "<html><body><p>一</p></body></html>");
+        }
+        assertArrayEquals(jpg, BookImporter.read(svgFile, "svg-cover.epub").cover);
+
+        byte[] png = fakePng();
+        File imgFile = dir.newFile();
+        try (ZipOutputStream zip = new ZipOutputStream(new FileOutputStream(imgFile))) {
+            entry(zip, "META-INF/container.xml",
+                    "<container><rootfiles><rootfile full-path='book.opf'/></rootfiles></container>");
+            entry(zip, "book.opf", "<package><manifest>"
+                    + "<item id='p' href='ch.xhtml' media-type='application/xhtml+xml'/>"
+                    + "</manifest><spine><itemref idref='p'/></spine>"
+                    + "<guide><reference type='cover' href='cover.xhtml'/></guide></package>");
+            entry(zip, "cover.xhtml", "<html><body><img src='cover.png'/></body></html>");
+            entryBytes(zip, "cover.png", png);
+            entry(zip, "ch.xhtml", "<html><body><p>二</p></body></html>");
+        }
+        assertArrayEquals(png, BookImporter.read(imgFile, "img-cover.epub").cover);
+    }
+
+    @Test public void ignoresInvalidOversizedCorruptAndNonRasterCoversAndTxtHasNoCover() throws Exception {
+        File badMagic = dir.newFile();
+        try (ZipOutputStream zip = new ZipOutputStream(new FileOutputStream(badMagic))) {
+            entry(zip, "META-INF/container.xml",
+                    "<container><rootfiles><rootfile full-path='book.opf'/></rootfiles></container>");
+            entry(zip, "book.opf", "<package><manifest>"
+                    + "<item id='c1' properties='cover-image' href='not-image.png' media-type='image/png'/>"
+                    + "<item id='c2' href='../outside.png' media-type='image/png'/>"
+                    + "<item id='c3' href='vec.svg' media-type='image/svg+xml'/>"
+                    + "<item id='p' href='p.xhtml' media-type='application/xhtml+xml'/>"
+                    + "</manifest><metadata><meta name='cover' content='c2'/></metadata>"
+                    + "<spine><itemref idref='p'/></spine></package>");
+            entry(zip, "not-image.png", "not really a png file at all");
+            entry(zip, "vec.svg", "<svg/>");
+            entry(zip, "p.xhtml", "<html><body><p>照常导入</p></body></html>");
+        }
+        Book parsedBad = BookImporter.read(badMagic, "bad-cover.epub");
+        assertNull(parsedBad.cover);
+        assertEquals("照常导入", parsedBad.text);
+
+        File oversized = dir.newFile();
+        try (ZipOutputStream zip = new ZipOutputStream(new FileOutputStream(oversized))) {
+            entry(zip, "META-INF/container.xml",
+                    "<container><rootfiles><rootfile full-path='book.opf'/></rootfiles></container>");
+            entry(zip, "book.opf", "<package><manifest>"
+                    + "<item id='c' properties='cover-image' href='huge.png' media-type='image/png'/>"
+                    + "<item id='p' href='p.xhtml' media-type='application/xhtml+xml'/>"
+                    + "</manifest><spine><itemref idref='p'/></spine></package>");
+            byte[] huge = new byte[4 * BookImporter.MIB + 1];
+            System.arraycopy(fakePng(), 0, huge, 0, 12);
+            entryBytes(zip, "huge.png", huge);
+            entry(zip, "p.xhtml", "<html><body><p>大封面忽略</p></body></html>");
+        }
+        Book parsedHuge = BookImporter.read(oversized, "huge-cover.epub");
+        assertNull(parsedHuge.cover);
+        assertEquals("大封面忽略", parsedHuge.text);
+
+        File goodCover = dir.newFile();
+        try (ZipOutputStream zip = new ZipOutputStream(new FileOutputStream(goodCover))) {
+            entry(zip, "META-INF/container.xml",
+                    "<container><rootfiles><rootfile full-path='book.opf'/></rootfiles></container>");
+            entry(zip, "book.opf", "<package><manifest>"
+                    + "<item id='c' properties='cover-image' href='cover.png' media-type='image/png'/>"
+                    + "<item id='p' href='p.xhtml' media-type='application/xhtml+xml'/>"
+                    + "</manifest><spine><itemref idref='p'/></spine></package>");
+            entryBytes(zip, "cover.png", fakePng());
+            entry(zip, "p.xhtml", "<html><body><p>坏封面忽略</p></body></html>");
+        }
+        byte[] corrupted = flipCentralDirCrc(Files.readAllBytes(goodCover.toPath()), "cover.png");
+        Book parsedCorrupt = BookImporter.read(input(corrupted), "corrupt-cover.epub");
+        assertNull(parsedCorrupt.cover);
+        assertEquals("坏封面忽略", parsedCorrupt.text);
+
+        assertNull(BookImporter.read(input("纯文本内容".getBytes(StandardCharsets.UTF_8)), "note.txt").cover);
+    }
+
+    @Test public void ignoresGenericWikisourceSiteLogoCover() throws Exception {
+        File file = dir.newFile();
+        try (ZipOutputStream zip = new ZipOutputStream(new FileOutputStream(file))) {
+            entry(zip, "META-INF/container.xml",
+                    "<container><rootfiles><rootfile full-path='OPS/content.opf'/></rootfiles></container>");
+            entry(zip, "OPS/content.opf", "<package><metadata><meta name='cover' content='title'/></metadata>"
+                    + "<manifest><item id='title' href='title.xhtml' media-type='application/xhtml+xml'/>"
+                    + "<item id='logo' href='images/Wikisource-logo.svg.png' media-type='image/png'/>"
+                    + "<item id='p' href='c0.xhtml' media-type='application/xhtml+xml'/>"
+                    + "</manifest><spine><itemref idref='title'/><itemref idref='p'/></spine></package>");
+            entry(zip, "OPS/title.xhtml", "<html><body><img alt='Wikisource logo' "
+                    + "src='images/Wikisource-logo.svg.png'/></body></html>");
+            entryBytes(zip, "OPS/images/Wikisource-logo.svg.png", fakePng());
+            entry(zip, "OPS/c0.xhtml", "<html><body><p>荷塘月色正文</p></body></html>");
+        }
+        Book book = BookImporter.read(file, "wikisource.epub");
+        assertNull(book.cover);
+        assertEquals("荷塘月色正文", book.text);
+    }
 }

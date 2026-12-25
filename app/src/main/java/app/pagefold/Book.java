@@ -11,6 +11,7 @@ final class Book {
     final String id, title, author, text;
     final List<Chapter> chapters;
     final int length;
+    final byte[] cover;
 
     static final class Chapter {
         final String title;
@@ -23,16 +24,29 @@ final class Book {
     }
 
     Book(String id, String title, String author, String text, List<Chapter> chapters) {
-        this(id, title, author, text, chapters, text.length());
+        this(id, title, author, text, chapters, text.length(), null);
     }
 
-    private Book(String id, String title, String author, String text, List<Chapter> chapters, int length) {
+    Book(String id, String title, String author, String text, List<Chapter> chapters, byte[] cover) {
+        this(id, title, author, text, chapters, text.length(), cover);
+    }
+
+    private Book(String id, String title, String author, String text, List<Chapter> chapters, int length, byte[] cover) {
         this.id = id;
         this.title = shortLabel(title);
         this.author = shortLabel(author);
         this.text = text;
         this.chapters = chapters;
         this.length = length;
+        this.cover = cover;
+    }
+
+    static boolean isSample(String id) {
+        return id != null && id.startsWith("sample-");
+    }
+
+    boolean isSample() {
+        return isSample(id);
     }
 
     private static String shortLabel(String s) {
@@ -95,7 +109,7 @@ final class Book {
         String title = in.readUTF(), author = in.readUTF();
         int length = in.readInt();
         if (length < 1 || length > MAX_CHARS) throw new IOException("书籍长度异常");
-        if (!full) return new Book(id, title, author, null, Collections.emptyList(), length);
+        if (!full) return new Book(id, title, author, null, Collections.emptyList(), length, null);
         int count = in.readInt();
         if (count < 1 || count > MAX_CHAPTERS) throw new IOException("目录数据异常");
         List<Chapter> chapters = new ArrayList<>(count);

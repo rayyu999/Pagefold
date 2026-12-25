@@ -19,7 +19,7 @@ public final class MainActivity extends Activity {
     private ShelfView shelf;
     private SettingsView settings;
     private BookSearchView search;
-    private boolean busy;
+    private boolean busy, shelfManaging;
     private Uri pendingImport;
     private int scrollPosition;
 
@@ -48,7 +48,10 @@ public final class MainActivity extends Activity {
                     android.window.OnBackInvokedDispatcher.PRIORITY_DEFAULT, this::back);
         }
         paper(Palette.of(library).paper, Palette.of(library).dark);
-        if (saved != null) pendingImport = saved.getParcelable("pendingImport");
+        if (saved != null) {
+            pendingImport = saved.getParcelable("pendingImport");
+            shelfManaging = saved.getBoolean("shelfManage");
+        }
         String current = saved == null ? null : saved.getString("reader");
         if (current != null) open(current, -1);
         else if (saved != null && saved.containsKey("search")) {
@@ -63,6 +66,7 @@ public final class MainActivity extends Activity {
 
     @Override protected void onSaveInstanceState(Bundle state) {
         state.putBoolean("settings", settings != null);
+        state.putBoolean("shelfManage", shelf != null && shelf.isManaging());
         state.putInt("shelfScroll", scrollPosition);
         if (search != null) state.putString("search", search.queryText());
         if (reader != null) state.putString("reader", reader.book.id);
@@ -89,6 +93,7 @@ public final class MainActivity extends Activity {
 
     void showSearch() {
         if (busy || search != null) return;
+        shelfManaging = false;
         if (shelf != null) scrollPosition = shelf.getScrollY();
         root.removeAllViews();
         shelf = null;
@@ -112,6 +117,7 @@ public final class MainActivity extends Activity {
 
     void showSettings() {
         if (busy || settings != null) return;
+        shelfManaging = false;
         if (shelf != null) scrollPosition = shelf.getScrollY();
         root.removeAllViews();
         shelf = null;
@@ -134,7 +140,8 @@ public final class MainActivity extends Activity {
         paper(Palette.of(library).paper, Palette.of(library).dark);
         load("正在整理书架", library::shelf, books -> {
             root.removeAllViews();
-            shelf = new ShelfView(this, library, books, scrollPosition);
+            shelf = new ShelfView(this, library, books, scrollPosition, shelfManaging);
+            shelfManaging = shelf.isManaging();
             root.addView(shelf);
         });
     }
@@ -145,6 +152,7 @@ public final class MainActivity extends Activity {
 
     private void read(Book book, int position) {
         search = null;
+        shelfManaging = false;
         if (shelf != null) {
             scrollPosition = shelf.getScrollY();
             shelf = null;
@@ -183,7 +191,42 @@ public final class MainActivity extends Activity {
         });
     }
 
+    void confirmDelete(Book book, boolean fromReader) {
+        if (busy || book == null || book.isSample()) return;
+        new AlertDialog.Builder(this)
+                .setTitle("删除《" + book.title + "》？")
+                .setMessage("将从书架删除本地副本、阅读进度和折角，不影响设备上的原文件。")
+                .setNegativeButton("取消", null)
+                .setPositiveButton("删除", (dialog, which) -> deleteBook(book, fromReader))
+                .show();
+    }
+
+    private void deleteBook(Book book, boolean fromReader) {
+        if (busy || book.isSample()) return;
+        boolean keepManaging = !fromReader && shelf != null && shelf.isManaging();
+        if (fromReader) scrollPosition = 0;
+        else if (shelf != null) scrollPosition = shelf.getScrollY();
+        load("正在删除书籍", "删除失败", () -> {
+            library.delete(book.id);
+            return library.shelf();
+        }, books -> {
+            reader = null;
+            search = null;
+            settings = null;
+            paper(Palette.of(library).paper, Palette.of(library).dark);
+            root.removeAllViews();
+            shelf = new ShelfView(this, library, books, scrollPosition, keepManaging);
+            shelfManaging = shelf.isManaging();
+            root.addView(shelf);
+            Ui.toast(this, "已删除《" + book.title + "》");
+        });
+    }
+
     private <T> void load(String label, Callable<T> task, java.util.function.Consumer<T> done) {
+        load(label, "读取失败", task, done);
+    }
+
+    private <T> void load(String label, String errorTitle, Callable<T> task, java.util.function.Consumer<T> done) {
         if (busy) return;
         busy = true;
         LinearLayout curtain = Ui.column(this);
@@ -222,7 +265,7 @@ public final class MainActivity extends Activity {
                         importIfReady();
                         return;
                     }
-                    new AlertDialog.Builder(this).setTitle("读取失败").setMessage(reason)
+                    new AlertDialog.Builder(this).setTitle(errorTitle).setMessage(reason)
                             .setPositiveButton("知道了", null).show();
                 });
             }
@@ -235,6 +278,8 @@ public final class MainActivity extends Activity {
             showShelf();
         } else if (reader != null) {
             if (!reader.back()) showShelf();
+        } else if (shelf != null && shelf.back()) {
+            shelfManaging = false;
         } else {
             finish();
         }

@@ -107,6 +107,18 @@ final class BookImporter {
         }
     }
 
+    static boolean looksLikeImage(byte[] data) {
+        if (data == null || data.length < 12) return false;
+        int b0 = data[0] & 0xFF, b1 = data[1] & 0xFF, b2 = data[2] & 0xFF, b3 = data[3] & 0xFF;
+        if (b0 == 0xFF && b1 == 0xD8 && b2 == 0xFF) return true;
+        if (b0 == 0x89 && b1 == 'P' && b2 == 'N' && b3 == 'G'
+                && data[4] == 0x0D && data[5] == 0x0A && data[6] == 0x1A && data[7] == 0x0A) return true;
+        if (b0 == 'G' && b1 == 'I' && b2 == 'F' && b3 == '8'
+                && (data[4] == '7' || data[4] == '9') && data[5] == 'a') return true;
+        return b0 == 'R' && b1 == 'I' && b2 == 'F' && b3 == 'F'
+                && data[8] == 'W' && data[9] == 'E' && data[10] == 'B' && data[11] == 'P';
+    }
+
     private static final class Archive {
         final ZipFile zip;
         int remaining = 24 * MIB;
@@ -168,6 +180,167 @@ final class BookImporter {
             return fallback;
         }
 
+        private static boolean isRasterImage(String mime, String href) {
+            String normalized = mime == null ? "" : mime.split(";", 2)[0].trim().toLowerCase(Locale.ROOT);
+            if ("image/jpeg".equals(normalized) || "image/jpg".equals(normalized)
+                    || "image/png".equals(normalized) || "image/webp".equals(normalized)
+                    || "image/gif".equals(normalized)) return true;
+            if (!normalized.isEmpty() && !"application/octet-stream".equals(normalized)) return false;
+            String clean = href == null ? "" : href.split("[?#]", 2)[0].toLowerCase(Locale.ROOT);
+            return clean.endsWith(".jpg") || clean.endsWith(".jpeg") || clean.endsWith(".png")
+                    || clean.endsWith(".webp") || clean.endsWith(".gif");
+        }
+
+        private static boolean isHtml(String mime) {
+            String normalized = mime == null ? "" : mime.split(";", 2)[0].trim().toLowerCase(Locale.ROOT);
+            return "application/xhtml+xml".equals(normalized) || "text/html".equals(normalized);
+        }
+
+        private static boolean hasProperty(Element item, String token) {
+            String props = item.attr("properties").trim();
+            if (props.isEmpty()) return false;
+            for (String part : props.split("\\s+")) {
+                if (token.equals(part)) return true;
+            }
+            return false;
+        }
+
+        private byte[] readBounded(String zipPath, int maxBytes) {
+            ZipEntry entry = zip.getEntry(zipPath);
+            if (entry == null || entry.isDirectory() || entry.getSize() <= 0 || entry.getSize() > maxBytes) {
+                return null;
+            }
+            try (InputStream in = zip.getInputStream(entry)) {
+                ByteArrayOutputStream out = new ByteArrayOutputStream();
+                CRC32 crc = new CRC32();
+                byte[] block = new byte[8192];
+                for (int n; (n = in.read(block)) >= 0;) {
+                    if (out.size() + n > maxBytes) return null;
+                    crc.update(block, 0, n);
+                    out.write(block, 0, n);
+                }
+                if (entry.getSize() != out.size() || entry.getCrc() != crc.getValue()) return null;
+                return out.toByteArray();
+            } catch (IOException ignored) {
+                return null;
+            }
+        }
+
+        private static boolean isSiteLogo(String path, String alt) {
+            String lowerPath = path == null ? "" : path.toLowerCase(Locale.ROOT);
+            String lowerAlt = alt == null ? "" : alt.toLowerCase(Locale.ROOT);
+            return lowerPath.contains("wikisource-logo") || lowerPath.contains("wikimedia-logo")
+                    || lowerPath.contains("wikimedia_logo") || lowerAlt.contains("wikisource logo");
+        }
+
+        private byte[] readCover(String zipPath) {
+            if (isSiteLogo(zipPath, null)) return null;
+            byte[] bytes = readBounded(zipPath, 4 * MIB);
+            return looksLikeImage(bytes) ? bytes : null;
+        }
+
+        private byte[] coverFromXhtml(String xhtmlPath) {
+            byte[] bytes = readBounded(xhtmlPath, 256 * 1024);
+            if (bytes == null) return null;
+            Document doc;
+            try {
+                doc = Jsoup.parse(new ByteArrayInputStream(bytes), null, "", Parser.xmlParser());
+            } catch (IOException ignored) {
+                return null;
+            }
+            String xhtmlFolder = xhtmlPath.substring(0, xhtmlPath.lastIndexOf('/') + 1);
+            for (Element el : doc.getAllElements()) {
+                String tag = localName(el);
+                String src = "";
+                if ("img".equals(tag)) src = el.attr("src").trim();
+                else if ("image".equals(tag)) {
+                    src = el.attr("xlink:href").trim();
+                    if (src.isEmpty()) src = el.attr("href").trim();
+                }
+                if (src.isEmpty() || isSiteLogo(src, el.attr("alt"))) continue;
+                try {
+                    byte[] cover = readCover(path(xhtmlFolder, src));
+                    if (cover != null) return cover;
+                } catch (IOException | IllegalArgumentException ignored) { }
+            }
+            return null;
+        }
+
+        private byte[] extractCover(Document opf, String folder,
+                                    List<Element> manifestItems, Map<String, Element> manifest) {
+            for (Element item : manifestItems) {
+                try {
+                    if (hasProperty(item, "cover-image")
+                            && isRasterImage(item.attr("media-type"), item.attr("href"))) {
+                        byte[] cover = readCover(path(folder, item.attr("href")));
+                        if (cover != null) return cover;
+                    }
+                } catch (Exception ignored) { }
+            }
+            for (Element el : opf.getAllElements()) {
+                try {
+                    if (!localName(el).equals("meta") || !"cover".equalsIgnoreCase(el.attr("name").trim())) continue;
+                    String content = el.attr("content").trim();
+                    if (content.isEmpty()) continue;
+                    Element item = manifest.get(content);
+                    if (item != null) {
+                        String mime = item.attr("media-type"), href = item.attr("href");
+                        if (isRasterImage(mime, href)) {
+                            byte[] cover = readCover(path(folder, href));
+                            if (cover != null) return cover;
+                        } else if (isHtml(mime)) {
+                            byte[] cover = coverFromXhtml(path(folder, href));
+                            if (cover != null) return cover;
+                        }
+                    } else {
+                        for (Element candidate : manifestItems) {
+                            String href = candidate.attr("href").trim();
+                            if (href.equals(content) && isRasterImage(candidate.attr("media-type"), href)) {
+                                byte[] cover = readCover(path(folder, href));
+                                if (cover != null) return cover;
+                            }
+                        }
+                    }
+                } catch (Exception ignored) { }
+            }
+            for (Element ref : entries(opf, "guide", "reference")) {
+                try {
+                    if (!"cover".equalsIgnoreCase(ref.attr("type").trim())) continue;
+                    String href = ref.attr("href").trim();
+                    if (href.isEmpty()) continue;
+                    String refPath = path(folder, href);
+                    byte[] cover = isRasterImage("", href) ? readCover(refPath) : coverFromXhtml(refPath);
+                    if (cover != null) return cover;
+                } catch (Exception ignored) { }
+            }
+            for (Element item : manifestItems) {
+                try {
+                    String id = item.attr("id").trim().toLowerCase(Locale.ROOT);
+                    if (("cover".equals(id) || "cover-image".equals(id) || "cover_image".equals(id))
+                            && isRasterImage(item.attr("media-type"), item.attr("href"))) {
+                        byte[] cover = readCover(path(folder, item.attr("href")));
+                        if (cover != null) return cover;
+                    }
+                } catch (Exception ignored) { }
+            }
+            List<Element> spine = entries(opf, "spine", "itemref");
+            if (!spine.isEmpty()) {
+                try {
+                    Element first = manifest.get(spine.get(0).attr("idref"));
+                    if (first != null && isHtml(first.attr("media-type"))) {
+                        String id = first.attr("id").toLowerCase(Locale.ROOT);
+                        String href = first.attr("href").toLowerCase(Locale.ROOT);
+                        if (id.contains("cover") || id.contains("titlepage")
+                                || href.contains("cover") || href.contains("titlepage")) {
+                            byte[] cover = coverFromXhtml(path(folder, first.attr("href")));
+                            if (cover != null) return cover;
+                        }
+                    }
+                } catch (Exception ignored) { }
+            }
+            return null;
+        }
+
         Book parse(String id, String fallback) throws IOException {
             if (zip.size() > 10000) throw new IOException("EPUB 文件条目过多");
             if (zip.getEntry("META-INF/encryption.xml") != null) throw new IOException("暂不支持加密 EPUB");
@@ -179,8 +352,9 @@ final class BookImporter {
             Document opf = document(opfName, true);
             String title = metadata(opf, "title", fallback);
             String author = metadata(opf, "creator", "");
+            List<Element> manifestItems = entries(opf, "manifest", "item");
             Map<String, Element> manifest = new HashMap<>();
-            for (Element item : entries(opf, "manifest", "item")) manifest.put(item.attr("id"), item);
+            for (Element item : manifestItems) manifest.put(item.attr("id"), item);
             List<Book.Chapter> chapters = new ArrayList<>();
             StringBuilder text = new StringBuilder();
             int refs = 0;
@@ -209,7 +383,8 @@ final class BookImporter {
                 text.append(prose);
             }
             if (chapters.isEmpty()) throw new IOException("没有找到可阅读的 EPUB 正文");
-            return new Book(id, title, author, text.toString(), chapters);
+            byte[] cover = extractCover(opf, folder, manifestItems, manifest);
+            return new Book(id, title, author, text.toString(), chapters, cover);
         }
     }
 }

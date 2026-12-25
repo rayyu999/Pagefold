@@ -2,23 +2,33 @@ package app.pagefold;
 
 import android.content.*;
 import android.database.Cursor;
+import android.graphics.*;
 import android.net.Uri;
 import android.provider.OpenableColumns;
 import android.util.AtomicFile;
+import android.util.LruCache;
 
 import java.io.*;
 import java.nio.charset.StandardCharsets;
 import java.util.*;
 
 final class Library {
+    private static final int MAX_COVER_EDGE = 640;
+    private static final int MAX_SOURCE_EDGE = 8192;
     private final Context context;
     private final File folder;
+    private final LruCache<String, Bitmap> covers;
     final SharedPreferences prefs;
 
     Library(Context context) {
         this.context = context.getApplicationContext();
         folder = context.getDir("books", Context.MODE_PRIVATE);
         prefs = context.getSharedPreferences("pagefold", Context.MODE_PRIVATE);
+        covers = new LruCache<String, Bitmap>(16 * 1024 * 1024) {
+            @Override protected int sizeOf(String key, Bitmap value) {
+                return value.getAllocationByteCount();
+            }
+        };
     }
 
     ReadingState state(String id) {
@@ -47,11 +57,124 @@ final class Library {
         }
         books.sort(Comparator.<Book>comparingLong(b -> times.get(b.id)).reversed()
                 .thenComparing(b -> b.id));
+        int preload = Math.min(books.size(), 24);
+        for (int i = 0; i < preload; i++) {
+            String id = books.get(i).id;
+            if (!Book.isSample(id) && covers.get(id) == null) loadCover(id);
+        }
         return books;
+    }
+
+    static void validateDeletable(String id) throws IOException {
+        if (Book.isSample(id)) throw new IOException("内置样书不能删除");
+        if (id == null || !id.matches("[A-Za-z0-9_-]+")) throw new IOException("无效的书籍标识");
+    }
+
+    static void deleteBookFiles(File folder, String id) throws IOException {
+        validateDeletable(id);
+        for (String suffix : new String[]{".pf", ".pf.bak", ".pf.new", ".cover", ".cover.bak", ".cover.new"}) {
+            File file = new File(folder, id + suffix);
+            if (file.exists() && !file.delete()) throw new IOException("无法删除书籍文件");
+        }
+    }
+
+    static List<String> keysToRemove(String id, Map<String, ?> entries) {
+        ArrayList<String> keys = new ArrayList<>();
+        keys.add("state." + id);
+        keys.add("chapter." + id);
+        if (entries != null && id != null) {
+            for (Map.Entry<String, ?> entry : entries.entrySet()) {
+                String key = entry.getKey();
+                if (key != null && key.startsWith("online.") && id.equals(entry.getValue())) {
+                    keys.add(key);
+                }
+            }
+        }
+        return keys;
+    }
+
+    void delete(String id) throws IOException {
+        validateDeletable(id);
+        bookFile(id).delete();
+        coverFile(id).delete();
+        deleteBookFiles(folder, id);
+        covers.remove(id);
+        SharedPreferences.Editor editor = prefs.edit();
+        for (String key : keysToRemove(id, prefs.getAll())) editor.remove(key);
+        if (!editor.commit()) editor.apply();
     }
 
     private AtomicFile bookFile(String id) {
         return new AtomicFile(new File(folder, id + ".pf"));
+    }
+
+    private AtomicFile coverFile(String id) {
+        return new AtomicFile(new File(folder, id + ".cover"));
+    }
+
+    private void storeCover(String id, byte[] raw) {
+        if (raw == null || raw.length == 0 || Book.isSample(id)) return;
+        Bitmap decoded = null;
+        Bitmap prepared = null;
+        try {
+            BitmapFactory.Options bounds = new BitmapFactory.Options();
+            bounds.inJustDecodeBounds = true;
+            BitmapFactory.decodeByteArray(raw, 0, raw.length, bounds);
+            int w = bounds.outWidth, h = bounds.outHeight;
+            if (w <= 0 || h <= 0 || w > MAX_SOURCE_EDGE || h > MAX_SOURCE_EDGE) return;
+            int sample = 1;
+            while (w / (sample * 2) >= MAX_COVER_EDGE || h / (sample * 2) >= MAX_COVER_EDGE) sample *= 2;
+            BitmapFactory.Options options = new BitmapFactory.Options();
+            options.inSampleSize = sample;
+            decoded = BitmapFactory.decodeByteArray(raw, 0, raw.length, options);
+            if (decoded == null) return;
+            float scale = Math.min(1f, Math.min(
+                    (float) MAX_COVER_EDGE / decoded.getWidth(),
+                    (float) MAX_COVER_EDGE / decoded.getHeight()));
+            int tw = Math.max(1, Math.round(decoded.getWidth() * scale));
+            int th = Math.max(1, Math.round(decoded.getHeight() * scale));
+            prepared = Bitmap.createBitmap(tw, th, Bitmap.Config.ARGB_8888);
+            Canvas canvas = new Canvas(prepared);
+            canvas.drawColor(0xFFFFFFFF);
+            canvas.drawBitmap(decoded, null, new Rect(0, 0, tw, th),
+                    new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG));
+            AtomicFile target = coverFile(id);
+            FileOutputStream output = target.startWrite();
+            try {
+                if (!prepared.compress(Bitmap.CompressFormat.JPEG, 88, output)) {
+                    throw new IOException("封面编码失败");
+                }
+                target.finishWrite(output);
+            } catch (IOException | RuntimeException e) {
+                target.failWrite(output);
+                throw e;
+            }
+            covers.put(id, prepared);
+            prepared = null;
+        } catch (IOException | RuntimeException | OutOfMemoryError ignored) {
+            if (prepared != null) prepared.recycle();
+        } finally {
+            if (decoded != null) decoded.recycle();
+        }
+    }
+
+    private Bitmap loadCover(String id) {
+        AtomicFile file = coverFile(id);
+        if (!file.getBaseFile().isFile()) return null;
+        try (InputStream in = file.openRead()) {
+            Bitmap bitmap = BitmapFactory.decodeStream(in);
+            if (bitmap != null) covers.put(id, bitmap);
+            return bitmap;
+        } catch (IOException | RuntimeException | OutOfMemoryError ignored) {
+            return null;
+        }
+    }
+
+    Bitmap cover(String id) {
+        if (Book.isSample(id)) return null;
+        Bitmap cached = covers.get(id);
+        if (cached != null) return cached;
+        return loadCover(id);
     }
 
     Book open(String id) throws IOException {
@@ -109,9 +232,16 @@ final class Library {
 
     private Book add(Book book) throws IOException {
         if (bookFile(book.id).getBaseFile().exists()) {
-            try { return open(book.id); } catch (IOException ignored) { /* Repair damaged copy. */ }
+            try {
+                Book existing = open(book.id);
+                if (book.cover != null && !coverFile(book.id).getBaseFile().exists()) {
+                    storeCover(book.id, book.cover);
+                }
+                return existing;
+            } catch (IOException ignored) { /* Repair damaged copy. */ }
         }
         store(book);
+        if (book.cover != null) storeCover(book.id, book.cover);
         return book;
     }
 
