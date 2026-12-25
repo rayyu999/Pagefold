@@ -13,6 +13,7 @@ import java.nio.charset.StandardCharsets;
 import java.util.*;
 
 final class Library {
+    static final String SAMPLES_INSTALLED = "samples.installed";
     private static final int MAX_COVER_EDGE = 640;
     private static final int MAX_SOURCE_EDGE = 8192;
     private final Context context;
@@ -66,7 +67,6 @@ final class Library {
     }
 
     static void validateDeletable(String id) throws IOException {
-        if (Book.isSample(id)) throw new IOException("内置样书不能删除");
         if (id == null || !id.matches("[A-Za-z0-9_-]+")) throw new IOException("无效的书籍标识");
     }
 
@@ -101,6 +101,7 @@ final class Library {
         covers.remove(id);
         SharedPreferences.Editor editor = prefs.edit();
         for (String key : keysToRemove(id, prefs.getAll())) editor.remove(key);
+        if (Book.isSample(id)) editor.putBoolean(SAMPLES_INSTALLED, true);
         if (!editor.commit()) editor.apply();
     }
 
@@ -271,6 +272,7 @@ final class Library {
     }
 
     private void installSamples() throws IOException {
+        if (prefs.getBoolean(SAMPLES_INSTALLED, false)) return;
         String[] names = context.getAssets().list("samples");
         if (names == null) return;
         for (String name : names) {
@@ -285,5 +287,6 @@ final class Library {
                 store(BookImporter.plain(id, title, author, content.toString()));
             }
         }
+        prefs.edit().putBoolean(SAMPLES_INSTALLED, true).apply();
     }
 }

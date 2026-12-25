@@ -78,4 +78,67 @@ public class OnlineBooksTest {
         assertEquals(cover.length(), wiki.firstPage(essay));
         assertEquals(0, wiki.firstPage(BookImporter.plain("id", "诗", "", "一首诗")));
     }
+
+    @Test public void parsesGutenbergOpdsSkipsNavigationAndRestrictsNextLinks() throws Exception {
+        String base = OnlineBooks.gutenbergUrl("finance");
+        assertEquals("https://www.gutenberg.org/ebooks/search.opds/?query=finance", base);
+        String xml = "<feed xmlns='http://www.w3.org/2005/Atom'>"
+                + "<link rel='next' href='/ebooks/search.opds/?query=finance&amp;start_index=26'/>"
+                + "<entry><id>https://www.gutenberg.org/ebooks/authors/search.opds/?query=finance</id>"
+                + "<title>Authors</title><content>One author matches.</content>"
+                + "<link rel='subsection' href='/ebooks/authors/search.opds/?query=finance'/></entry>"
+                + "<entry><id>https://www.gutenberg.org/ebooks/opds/</id><title>No records found.</title></entry>"
+                + "<entry><id>https://www.gutenberg.org/ebooks/3300.opds</id>"
+                + "<title>The Wealth of Nations</title><content>Adam Smith</content>"
+                + "<link rel='subsection' href='/ebooks/3300.opds'/></entry>"
+                + "<entry><id>https://www.gutenberg.org/ebooks/44213.opds</id>"
+                + "<title>World War Vol XII</title><content>1,613 downloads</content></entry>"
+                + "<entry><id>https://www.gutenberg.org/ebooks/3300.opds</id>"
+                + "<title>Duplicate</title><content>Adam Smith</content></entry>"
+                + "</feed>";
+        OnlineBooks.GutenbergPage page = OnlineBooks.gutenberg(base, xml);
+        assertEquals("https://www.gutenberg.org/ebooks/search.opds/?query=finance&start_index=26", page.next);
+        assertEquals(2, page.books.size());
+        OnlineBooks.Entry wealth = page.books.get(0);
+        assertEquals("Adam Smith", wealth.author);
+        assertEquals("古登堡计划", wealth.source());
+        assertEquals("EPUB", wealth.formatLabel());
+        assertEquals("https://www.gutenberg.org/cache/epub/3300/pg3300-images-3.epub", wealth.url());
+        assertEquals("https://www.gutenberg.org/cache/epub/3300/pg3300.epub", wealth.fallbackUrl());
+        assertEquals("", page.books.get(1).author);
+
+        String evilNext = xml.replace("/ebooks/search.opds/?query=finance&amp;start_index=26",
+                "https://evil.example/ebooks/search.opds/?start_index=26");
+        assertNull(OnlineBooks.gutenberg(base, evilNext).next);
+        assertThrows(IOException.class, () -> OnlineBooks.gutenberg(base, "<html>blocked</html>"));
+    }
+
+    @Test public void searchesShuCatalogByScriptsAuthorAndEncodesNestedPaths() throws Exception {
+        List<OnlineBooks.Entry> simp = OnlineBooks.shuCatalog(new FileInputStream("src/main/assets/shu-index.txt"), "天工开物");
+        assertEquals(1, simp.size());
+        OnlineBooks.Entry book = simp.get(0);
+        assertEquals("天工开物", book.title);
+        assertEquals("宋應星", book.author);
+        assertEquals("开源古籍库", book.source());
+        assertEquals("TXT", book.formatLabel());
+        assertTrue(book.isTxt());
+        assertTrue(book.url().endsWith("/%E5%A4%A9%E5%B7%A5%E5%BC%80%E7%89%A9.txt"));
+
+        assertEquals(book.key, OnlineBooks.shuCatalog(
+                new FileInputStream("src/main/assets/shu-index.txt"), "天工開物").get(0).key);
+        assertEquals(book.key, OnlineBooks.shuCatalog(
+                new FileInputStream("src/main/assets/shu-index.txt"), "宋應星").get(0).key);
+
+        List<OnlineBooks.Entry> lunyu = OnlineBooks.shuCatalog(new FileInputStream("src/main/assets/shu-index.txt"), "论语");
+        assertTrue(lunyu.size() >= 2);
+        assertEquals("论语", lunyu.get(0).title);
+        assertTrue(lunyu.get(0).url().endsWith("/%E5%85%88%E7%A7%A6/%E8%AE%BA%E8%AF%AD.txt"));
+
+        String badPath = "坏\t壞\t\t../secret.txt\t10\t1234567890123456789012345678901234567890\n";
+        assertThrows(IOException.class, () -> OnlineBooks.shuCatalog(
+                new ByteArrayInputStream(badPath.getBytes(StandardCharsets.UTF_8)), "坏"));
+        String tooBig = "大\t大\t\t大.txt\t8388609\t1234567890123456789012345678901234567890\n";
+        assertThrows(IOException.class, () -> OnlineBooks.shuCatalog(
+                new ByteArrayInputStream(tooBig.getBytes(StandardCharsets.UTF_8)), "大"));
+    }
 }

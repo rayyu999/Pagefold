@@ -61,6 +61,12 @@ final class BookDownload {
         return OnlineBooks.wiki(text(OnlineBooks.searchUrl(name, offset), 512 * 1024));
     }
 
+    OnlineBooks.GutenbergPage gutenberg(String name, String next) throws IOException {
+        String url = next == null ? OnlineBooks.gutenbergUrl(name) : next;
+        if (!url.startsWith("https://www.gutenberg.org/ebooks/search.opds/")) throw new IOException("书源地址无效");
+        return OnlineBooks.gutenberg(url, text(url, 2 * BookImporter.MIB));
+    }
+
     java.util.List<PlatformBooks.Item> platform(String name) throws IOException {
         return PlatformBooks.parse(text(PlatformBooks.searchUrl(name), BookImporter.MIB));
     }
@@ -80,8 +86,17 @@ final class BookDownload {
 
     Book fetch(OnlineBooks.Entry entry, File cache) throws IOException {
         HttpURLConnection c = connect(entry.url(), 60000);
-        try (InputStream in = response(c)) {
-            return readEpub(in, c.getContentLengthLong(), entry, cache);
+        try {
+            if (entry.kind == OnlineBooks.Kind.GUTENBERG && c.getResponseCode() == 404
+                    && entry.fallbackUrl() != null) {
+                active = null;
+                c.disconnect();
+                c = connect(entry.fallbackUrl(), 60000);
+                if (c.getResponseCode() == 404) throw new IOException("该书暂无可下载的 EPUB 版本");
+            }
+            try (InputStream in = response(c)) {
+                return readEpub(in, c.getContentLengthLong(), entry, cache);
+            }
         } finally {
             active = null;
             c.disconnect();
@@ -108,8 +123,11 @@ final class BookDownload {
 
     Book readEpub(InputStream input, long length, OnlineBooks.Entry entry, File cache) throws IOException {
         check();
+        long maxBytes = entry.isTxt() ? 8L * BookImporter.MIB : LIMIT;
         long expected = entry.size < 0 ? length : entry.size;
-        if (expected > LIMIT || length > LIMIT) throw new IOException("EPUB 文件不能超过 32 MiB");
+        if (expected > maxBytes || length > maxBytes) {
+            throw new IOException(entry.isTxt() ? "TXT 文件不能超过 8 MiB" : "EPUB 文件不能超过 32 MiB");
+        }
         if (length == 0 || (length >= 0 && length != expected)) throw new IOException("书籍文件长度不符");
         MessageDigest digest = null;
         if (entry.blob != null) {
@@ -121,7 +139,7 @@ final class BookDownload {
         File file = File.createTempFile("online-", ".part", cache);
         try {
             try (OutputStream out = new FileOutputStream(file)) {
-                long actual = transfer(input, out, expected < 0 ? LIMIT : expected, 120, digest);
+                long actual = transfer(input, out, expected < 0 ? maxBytes : expected, 120, digest);
                 if (expected >= 0 && actual != expected) throw new IOException("书籍未下载完整，请重试");
             }
             if (digest != null) {
@@ -130,7 +148,9 @@ final class BookDownload {
                 if (!entry.blob.equals(hex.toString())) throw new IOException("书籍文件与书目不符，请重试");
             }
             check();
-            Book parsed = BookImporter.readDownload(file, entry.title);
+            Book parsed = entry.isTxt()
+                    ? BookImporter.readTextDownload(file, entry.title, entry.author)
+                    : BookImporter.readDownload(file, entry.title);
             check();
             return parsed;
         } finally {

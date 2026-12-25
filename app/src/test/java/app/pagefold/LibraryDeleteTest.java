@@ -29,15 +29,17 @@ public class LibraryDeleteTest {
         assertFalse(imported.isSample());
     }
 
-    @Test public void rejectsSampleAndInvalidIdsForDeletion() throws IOException {
-        for (String id : new String[]{"sample-01", null, "", "../book", "a/b", "a\\b", "book.pf"}) {
+    @Test public void rejectsInvalidIdsAndAllowsSamplesForDeletion() throws IOException {
+        for (String id : new String[]{null, "", "../book", "a/b", "a\\b", "book.pf"}) {
             assertThrows(String.valueOf(id), IOException.class, () -> Library.validateDeletable(id));
         }
+        Library.validateDeletable("sample-01");
+        Library.validateDeletable("sample-06");
         Library.validateDeletable(HASH_ID);
         Library.validateDeletable("book_1-2");
     }
 
-    @Test public void deletesOnlyTargetBookFilesAndProtectsSamples() throws IOException {
+    @Test public void deletesOnlyTargetBookFilesIncludingSamples() throws IOException {
         File folder = temp.newFolder("books");
         File target = new File(folder, HASH_ID + ".pf");
         File bak = new File(folder, HASH_ID + ".pf.bak");
@@ -48,7 +50,8 @@ public class LibraryDeleteTest {
         File other = new File(folder, "otherbook123.pf");
         File otherCover = new File(folder, "otherbook123.cover");
         File sample = new File(folder, "sample-01.pf");
-        for (File file : new File[]{target, bak, fresh, cover, coverBak, coverFresh, other, otherCover, sample}) {
+        File sampleTwo = new File(folder, "sample-02.pf");
+        for (File file : new File[]{target, bak, fresh, cover, coverBak, coverFresh, other, otherCover, sample, sampleTwo}) {
             assertTrue(file.createNewFile());
         }
 
@@ -62,12 +65,15 @@ public class LibraryDeleteTest {
         assertTrue(other.exists());
         assertTrue(otherCover.exists());
         assertTrue(sample.exists());
+        assertTrue(sampleTwo.exists());
 
         // Deleting an already-absent book is idempotent.
         Library.deleteBookFiles(folder, HASH_ID);
 
-        assertThrows(IOException.class, () -> Library.deleteBookFiles(folder, "sample-01"));
-        assertTrue(sample.exists());
+        Library.deleteBookFiles(folder, "sample-01");
+        assertFalse(sample.exists());
+        assertTrue(sampleTwo.exists());
+        assertTrue(other.exists());
     }
 
     @Test public void collectsOnlyPreferencesBelongingToDeletedBook() {

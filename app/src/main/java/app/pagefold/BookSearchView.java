@@ -36,17 +36,26 @@ final class BookSearchView extends LinearLayout {
     private boolean platform, localError;
     private Job download;
 
+    private enum Channel { OPDS, WIKI, GUTENBERG }
+
     private static final class Section {
-        final Opds source; // null for Wikisource
+        final Channel channel;
+        final Opds source; // null for WIKI and GUTENBERG
         final List<OnlineBooks.Entry> books = new ArrayList<>();
         final Set<String> visited = new HashSet<>();
         String next, error;
         int offset, visible;
         boolean loading;
 
-        Section(Opds source) { this.source = source; }
-        String name() { return source == null ? "中文维基文库" : source.name; }
-        boolean more() { return visible < books.size() || (source == null ? offset >= 0 : next != null); }
+        Section(Channel channel, Opds source) {
+            this.channel = channel;
+            this.source = source;
+        }
+        String name() {
+            if (channel == Channel.OPDS) return source.name;
+            return channel == Channel.GUTENBERG ? "古登堡计划" : "中文维基文库";
+        }
+        boolean more() { return visible < books.size() || (channel == Channel.WIKI ? offset >= 0 : next != null); }
         void revealBatch() { visible = Math.min(visible + 50, books.size()); }
     }
 
@@ -195,7 +204,7 @@ final class BookSearchView extends LinearLayout {
         space(results, 14);
         String[][] titles = platform
                 ? new String[][]{{"彼得林奇", "三体", "刘慈欣"}, {"成功投资", "聪明的投资者", "理财"}}
-                : new String[][]{{"财经", "定投改变命运", "任正非"}, {"红楼梦", "荷塘月色", "西游记"},
+                : new String[][]{{"财经", "定投改变命运", "finance"}, {"天工开物", "红楼梦", "荷塘月色"},
                     {"彼得林奇", "三体", "成功投资"}};
         for (String[] group : titles) {
             LinearLayout line = row(host);
@@ -216,11 +225,11 @@ final class BookSearchView extends LinearLayout {
             note("搜索时将关键词发给微信读书。点选作品在平台打开，可能需要登录或购买。");
         } else {
             results.addView(title(host, "在折角阅读", 18, colors.ink));
-            note("财经与管理、传硕公版书在本机匹配。下载后可离线读。");
+            note("财经与管理、传硕公版书和开源古籍库在本机匹配。下载后可离线读。");
             int count = 0;
             for (Opds source : BookLibraries.read(library.prefs)) if (source.enabled) count++;
-            note(count == 0 ? "在「书库」添加自己的 OPDS 目录。搜索时会把关键词发给中文维基文库。"
-                    : "搜索会查询中文维基文库和 " + count + " 个已启用的书库，可能发送关键词。");
+            note(count == 0 ? "在「书库」添加自己的 OPDS 目录。搜索时会把关键词发给中文维基文库和古登堡计划。"
+                    : "搜索会查询中文维基文库、古登堡计划和 " + count + " 个已启用的书库，可能发送关键词。");
             note("想找更多版本？搜索后切换到「平台阅读」，用同一关键词查微信读书。");
         }
     }
@@ -277,6 +286,8 @@ final class BookSearchView extends LinearLayout {
         localError = false;
         lookup(client -> OnlineBooks.catalog(host.getAssets().open("chuanshuo-index.txt"), name),
                 this::addLocal, error -> localFailure());
+        lookup(client -> OnlineBooks.shuCatalog(host.getAssets().open("shu-index.txt"), name),
+                this::addLocal, error -> localFailure());
         lookup(client -> {
             try (BufferedReader reader = new BufferedReader(new InputStreamReader(
                     host.getAssets().open("open-books.xml"), java.nio.charset.StandardCharsets.UTF_8))) {
@@ -286,15 +297,25 @@ final class BookSearchView extends LinearLayout {
             }
         }, this::addLocal, error -> localFailure());
         for (Opds source : BookLibraries.read(library.prefs)) {
-            if (source.enabled) sections.add(new Section(source));
+            if (source.enabled) sections.add(new Section(Channel.OPDS, source));
         }
-        sections.add(new Section(null));
+        sections.add(new Section(Channel.WIKI, null));
+        sections.add(new Section(Channel.GUTENBERG, null));
         for (Section section : sections) more(section);
         render();
     }
 
+    private static int localRank(OnlineBooks.Kind kind) {
+        if (kind == OnlineBooks.Kind.PINNED) return 0;
+        if (kind == OnlineBooks.Kind.CHUANSHUO) return 1;
+        return 2;
+    }
+
     private void addLocal(List<OnlineBooks.Entry> matches) {
-        local.addAll(matches);
+        Set<String> keys = new HashSet<>();
+        for (OnlineBooks.Entry existing : local) keys.add(existing.key);
+        for (OnlineBooks.Entry entry : matches) if (keys.add(entry.key)) local.add(entry);
+        local.sort(Comparator.comparingInt(e -> localRank(e.kind)));
         render();
     }
 
@@ -312,10 +333,18 @@ final class BookSearchView extends LinearLayout {
         section.error = null;
         section.loading = true;
         String name = term;
-        if (section.source == null) {
+        if (section.channel == Channel.WIKI) {
             int offset = section.offset;
             lookup(client -> client.search(name, offset), page -> {
                 section.offset = page.next > offset ? page.next : -1;
+                append(section, page.books);
+            }, error -> failed(section, error));
+        } else if (section.channel == Channel.GUTENBERG) {
+            String next = section.next;
+            lookup(client -> client.gutenberg(name, next), page -> {
+                if (next == null) section.visited.add(OnlineBooks.gutenbergUrl(name));
+                section.visited.add(page.url);
+                section.next = section.visited.contains(page.next) ? null : page.next;
                 append(section, page.books);
             }, error -> failed(section, error));
         } else {
@@ -342,7 +371,8 @@ final class BookSearchView extends LinearLayout {
         section.loading = false;
         section.error = error instanceof SocketTimeoutException ? "查询超时" : "暂时无法查询，请检查网络和书源";
         String reason = error.getMessage();
-        if (reason != null && (reason.startsWith("书库") || reason.startsWith("请填写 OPDS"))) section.error = reason;
+        if (reason != null && (reason.startsWith("书库") || reason.startsWith("请填写 OPDS")
+                || reason.startsWith("暂时无法读取古登堡"))) section.error = reason;
         render();
     }
 
@@ -360,12 +390,12 @@ final class BookSearchView extends LinearLayout {
             results.addView(link("在微信读书查找「" + term + "」", () -> select(true)), lp(host, MATCH, 48));
         }
         for (Section section : sections) {
-            if (section.source != null) renderSection(section);
+            if (section.channel == Channel.OPDS) renderSection(section);
         }
         for (OnlineBooks.Entry entry : local) addBook(entry);
         if (localError) note("部分内置书目暂时无法读取。");
         for (Section section : sections) {
-            if (section.source == null) renderSection(section);
+            if (section.channel != Channel.OPDS) renderSection(section);
         }
     }
 
@@ -379,7 +409,7 @@ final class BookSearchView extends LinearLayout {
         } else if (section.more()) {
             results.addView(link("查看更多 · " + section.name(), () -> { more(section); render(); }), lp(host, MATCH, 48));
         }
-        if (section.source == null && !section.books.isEmpty()) note("维基文库的结果可能是全书、分卷或单篇。");
+        if (section.channel == Channel.WIKI && !section.books.isEmpty()) note("维基文库的结果可能是全书、分卷或单篇。");
     }
 
     private void platformSearch(String name) {
@@ -414,7 +444,7 @@ final class BookSearchView extends LinearLayout {
 
     private void addBook(OnlineBooks.Entry entry) {
         String label = library.onlineId(entry) == null ? "下载并导入" : "继续阅读";
-        addRow(entry.title, entry.author, entry.source() + "  ·  EPUB", label, () -> {
+        addRow(entry.title, entry.author, entry.source() + "  ·  " + entry.formatLabel(), label, () -> {
             if (download != null) return;
             hideKeyboard();
             if (library.onlineId(entry) == null) startDownload(entry);

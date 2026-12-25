@@ -90,4 +90,33 @@ public class BookDownloadTest {
         assertThrows(InterruptedIOException.class, () -> request.readEpub(input, -1, wiki(), temp.getRoot()));
         assertEquals(0, temp.getRoot().list().length);
     }
+
+    @Test public void validatesAndImportsPinnedShuTxtDownload() throws Exception {
+        byte[] text = "第一章 乃粒\n五谷生之。".getBytes(StandardCharsets.UTF_8);
+        java.security.MessageDigest sha1 = java.security.MessageDigest.getInstance("SHA-1");
+        sha1.update(("blob " + text.length + "\0").getBytes(StandardCharsets.US_ASCII));
+        sha1.update(text);
+        StringBuilder blob = new StringBuilder();
+        for (byte b : sha1.digest()) blob.append(Integer.toHexString(256 + (b & 255)).substring(1));
+
+        String row = "天工开物\t天工開物\t宋應星\t天工开物.txt\t" + text.length + "\t" + blob + "\n";
+        OnlineBooks.Entry entry = OnlineBooks.shuCatalog(
+                new ByteArrayInputStream(row.getBytes(StandardCharsets.UTF_8)), "天工开物").get(0);
+        Book parsed = new BookDownload().readEpub(
+                new ByteArrayInputStream(text), text.length, entry, temp.getRoot());
+        assertEquals("天工开物", parsed.title);
+        assertEquals("宋應星", parsed.author);
+        assertTrue(parsed.text.contains("五谷生之。"));
+        assertEquals(0, temp.getRoot().list().length);
+
+        byte[] tampered = "第一章 乃粒\n被篡改了。".getBytes(StandardCharsets.UTF_8);
+        assertThrows(IOException.class, () -> new BookDownload().readEpub(
+                new ByteArrayInputStream(tampered), text.length, entry, temp.getRoot()));
+
+        OnlineBooks.Entry oversized = new OnlineBooks.Entry(OnlineBooks.Kind.SHU, "超限", "", "开源古籍库",
+                entry.url(), "shu.big", 8L * BookImporter.MIB + 1, blob.toString());
+        assertThrows(IOException.class, () -> new BookDownload().readEpub(
+                new ByteArrayInputStream(text), 8L * BookImporter.MIB + 1, oversized, temp.getRoot()));
+        assertEquals(0, temp.getRoot().list().length);
+    }
 }

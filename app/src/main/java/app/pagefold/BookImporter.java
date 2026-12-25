@@ -28,6 +28,15 @@ final class BookImporter {
         return read(file, title + ".epub", true);
     }
 
+    static Book readTextDownload(File file, String title, String author) throws IOException {
+        if (file.length() > 8L * MIB) throw new IOException("TXT 文件不能超过 8 MiB");
+        String id = contentId(file);
+        String safeTitle = title == null ? "" : title.trim();
+        if (safeTitle.isEmpty()) safeTitle = "未命名的书";
+        String safeAuthor = author == null ? "" : author.trim();
+        return plain(id, safeTitle, safeAuthor, decode(Files.readAllBytes(file.toPath())));
+    }
+
     private static Book read(File file, String name, boolean downloaded) throws IOException {
         String lower = name.toLowerCase(Locale.ROOT);
         boolean epub = lower.endsWith(".epub");

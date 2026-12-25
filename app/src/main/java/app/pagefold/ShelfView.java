@@ -22,7 +22,7 @@ final class ShelfView extends ScrollView {
         this.library = library;
         this.books = books;
         colors = Palette.of(library);
-        this.managing = managing && hasImported();
+        this.managing = managing && !books.isEmpty();
         setVerticalScrollBarEnabled(false);
         setBackgroundColor(colors.paper);
         body = column(host);
@@ -40,13 +40,6 @@ final class ShelfView extends ScrollView {
         managing = false;
         render(getScrollY());
         return true;
-    }
-
-    private boolean hasImported() {
-        for (Book book : books) {
-            if (!book.isSample()) return true;
-        }
-        return false;
     }
 
     private void render(int targetScroll) {
@@ -73,21 +66,21 @@ final class ShelfView extends ScrollView {
             space(body, 14);
             body.addView(resume(books.get(0)));
         }
-        boolean imported = hasImported();
-        space(body, imported ? 14 : 26);
+        boolean hasBooks = !books.isEmpty();
+        space(body, hasBooks ? 14 : 26);
         LinearLayout section = row(host);
         TextView sectionName = text(host, "全部藏书", 13, colors.muted);
         sectionName.setLetterSpacing(.1f);
         sectionName.setTypeface(BOLD);
         section.addView(sectionName, flex(host, WRAP));
         section.addView(text(host, books.size() + " 本书", 13, colors.muted));
-        if (imported) {
+        if (hasBooks) {
             space(section, 6);
             TextView manage = text(host, managing ? "完成" : "管理", 14, colors.dark ? colors.accent : 0xFFAC381F);
             manage.setTypeface(BOLD);
             manage.setGravity(Gravity.CENTER);
             pad(manage, 10, 0, 10, 0);
-            manage.setContentDescription(managing ? "退出书架管理" : "管理已导入的书籍");
+            manage.setContentDescription(managing ? "退出书架管理" : "管理书架书籍");
             action(manage, 0, 10, () -> {
                 managing = !managing;
                 render(getScrollY());
@@ -96,12 +89,12 @@ final class ShelfView extends ScrollView {
         }
         body.addView(section);
         if (managing) {
-            TextView hint = text(host, "点按已导入的书可删除，内置样书会保留。", 13, colors.muted);
+            TextView hint = text(host, "点按书架上的书即可删除。", 13, colors.muted);
             pad(hint, 0, 2, 0, 0);
             body.addView(hint);
             space(body, 12);
         } else {
-            space(body, imported ? 4 : 14);
+            space(body, hasBooks ? 4 : 14);
         }
         for (int i = 0; i < books.size(); i += 3) {
             LinearLayout line = row(host);
@@ -115,27 +108,23 @@ final class ShelfView extends ScrollView {
             space(body, 24);
         }
         if (books.isEmpty()) {
-            body.addView(text(host, "点击右上角「导入」，选择一本 TXT 或 EPUB。", 15, colors.muted));
+            TextView empty = text(host, "书架空了。点右上角「搜书」或「导入」添加书籍。", 15, colors.muted);
+            empty.setLineSpacing(dp(host, 5), 1);
+            body.addView(empty);
         }
         if (targetScroll > 0) post(() -> scrollTo(0, targetScroll));
     }
 
     private View resume(Book book) {
         ReadingState state = library.state(book.id);
-        boolean deletable = !book.isSample();
         LinearLayout panel = row(host);
         if (managing) {
-            action(panel, colors.bar, 16, () -> {
-                if (deletable) host.confirmDelete(book, false);
-                else toast(host, "内置样书不可删除");
-            });
-            if (!deletable) panel.setAlpha(.45f);
-            else panel.setContentDescription("删除《" + book.title + "》");
+            action(panel, colors.bar, 16, () -> host.confirmDelete(book, false));
+            panel.setContentDescription("删除《" + book.title + "》");
         } else {
             action(panel, colors.bar, 16, () -> host.open(book.id, -1));
             panel.setOnLongClickListener(v -> {
-                if (deletable) host.confirmDelete(book, false);
-                else toast(host, "内置样书不可删除");
+                host.confirmDelete(book, false);
                 return true;
             });
         }
@@ -143,10 +132,8 @@ final class ShelfView extends ScrollView {
         panel.addView(new CoverView(host, book, !state.folds.isEmpty(), library.cover(book.id)), lp(host, 62, 88));
         space(panel, 14);
         LinearLayout meta = column(host);
-        String caption = managing ? (deletable ? "轻点删除" : "内置样书")
-                : (state.opened == 0 ? "开始阅读" : "继续阅读");
-        int tagColor = managing && !deletable ? colors.muted : colors.accent;
-        TextView tag = text(host, caption, 12, tagColor);
+        String caption = managing ? "轻点删除" : (state.opened == 0 ? "开始阅读" : "继续阅读");
+        TextView tag = text(host, caption, 12, colors.accent);
         tag.setLetterSpacing(.14f);
         tag.setTypeface(BOLD);
         meta.addView(tag);
@@ -165,7 +152,7 @@ final class ShelfView extends ScrollView {
         meta.addView(text(host, state.percent == 100 ? "已读完" : "已读 " + state.percent + "%", 12, colors.muted));
         panel.addView(meta, flex(host, WRAP));
         space(panel, 12);
-        if (managing && deletable) {
+        if (managing) {
             panel.addView(icon(host, R.drawable.g_close, colors.dark ? colors.accent : 0xFFAC381F), lp(host, 20, 20));
         } else {
             panel.addView(icon(host, R.drawable.g_next, colors.muted), lp(host, 20, 20));
@@ -175,26 +162,20 @@ final class ShelfView extends ScrollView {
 
     private View tile(Book book) {
         ReadingState state = library.state(book.id);
-        boolean deletable = !book.isSample();
         LinearLayout tile = column(host);
         if (managing) {
-            action(tile, 0, 6, () -> {
-                if (deletable) host.confirmDelete(book, false);
-                else toast(host, "内置样书不可删除");
-            });
-            if (!deletable) tile.setAlpha(.45f);
-            else tile.setContentDescription("删除《" + book.title + "》");
+            action(tile, 0, 6, () -> host.confirmDelete(book, false));
+            tile.setContentDescription("删除《" + book.title + "》");
         } else {
             action(tile, 0, 6, () -> host.open(book.id, -1));
             tile.setOnLongClickListener(v -> {
-                if (deletable) host.confirmDelete(book, false);
-                else toast(host, "内置样书不可删除");
+                host.confirmDelete(book, false);
                 return true;
             });
         }
         FrameLayout cover = new FrameLayout(host);
         cover.addView(new CoverView(host, book, !state.folds.isEmpty(), library.cover(book.id)), new FrameLayout.LayoutParams(MATCH, WRAP));
-        if (managing && deletable) {
+        if (managing) {
             ImageView badge = icon(host, R.drawable.g_close, colors.dark ? colors.paper : 0xFFFFFFFF);
             pad(badge, 5, 5, 5, 5);
             GradientDrawable badgeBg = shape(host, colors.dark ? colors.accent : 0xFFB53922, 12);
@@ -216,8 +197,8 @@ final class ShelfView extends ScrollView {
         if (state.opened > 0) caption = state.percent == 100 ? "已读完" : "已读 " + state.percent + "%";
         int captionColor = colors.muted;
         if (managing) {
-            caption = deletable ? "轻点删除" : "内置样书";
-            if (deletable) captionColor = colors.dark ? colors.accent : 0xFFAC381F;
+            caption = "轻点删除";
+            captionColor = colors.dark ? colors.accent : 0xFFAC381F;
         }
         tile.addView(label(host, caption, 12, captionColor));
         return tile;

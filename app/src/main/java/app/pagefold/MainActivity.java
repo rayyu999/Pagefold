@@ -192,17 +192,20 @@ public final class MainActivity extends Activity {
     }
 
     void confirmDelete(Book book, boolean fromReader) {
-        if (busy || book == null || book.isSample()) return;
+        if (busy || book == null) return;
+        String message = book.isSample()
+                ? "将从书架删除本书，并清除它的阅读进度和折角。"
+                : "将从书架删除本地副本、阅读进度和折角，不影响设备上的原文件。";
         new AlertDialog.Builder(this)
                 .setTitle("删除《" + book.title + "》？")
-                .setMessage("将从书架删除本地副本、阅读进度和折角，不影响设备上的原文件。")
+                .setMessage(message)
                 .setNegativeButton("取消", null)
                 .setPositiveButton("删除", (dialog, which) -> deleteBook(book, fromReader))
                 .show();
     }
 
     private void deleteBook(Book book, boolean fromReader) {
-        if (busy || book.isSample()) return;
+        if (busy) return;
         boolean keepManaging = !fromReader && shelf != null && shelf.isManaging();
         if (fromReader) scrollPosition = 0;
         else if (shelf != null) scrollPosition = shelf.getScrollY();
