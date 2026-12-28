@@ -18,16 +18,20 @@ final class BookImporter {
     static final int MIB = 1024 * 1024;
     private static final Pattern HEADING = Pattern.compile(
             "(?im)^[ \\t　]*("
-            + "第[〇零一二三四五六七八九十百千万两兩0-9０-９]+[章回节節卷部篇集讲講话話幕辑輯].{0,65}"
+            + "第[〇零一二三四五六七八九十百千万两兩0-9０-９]+[章回节節卷部篇集讲講话話幕辑輯](?:$|[^。；，]{0,65}(?<![。；，]))"
             + "|卷[〇零一二三四五六七八九十百千万两兩上中下0-9０-９]+(?:$|[ \\t　·•、.：:—–-][^。！？；，]{0,50})"
             + "|[上中下][卷篇部册冊](?:$|[ \\t　·•、.：:—–-][^。！？；，]{0,40})"
             + "|(?:chapter|part|book|section)\\h+(?:[0-9ivxlcdm]+|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve)(?:$|[:.\\h—–-].{0,60})"
-            + "|前言|序章|序言|自序|总序|總序|序|导言|導言|导读|導讀|绪论|緒論|楔子|引子|尾声|尾聲|后记|後記|终章|終章|跋|附录|附錄"
+            + "|(?:(?:自|总|總|译者|譯者|作者|推荐|推薦|再版|新版|修订版|修訂版|中文版|原版|英文版|代|小|前)?序(?:言|章)?"
+            + "|前言|引言|导言|導言|导读|導讀|导论|導論|绪论|緒論|楔子|引子|致谢|致謝|尾声|尾聲|结语|結語|结束语|結束語|后记|後記|终章|終章|跋|附录|附錄)"
+            + "(?:$|[ \\t　：:—–-][^。！？；，]{0,35})"
             + "|番外(?:[ \\t　：:—–-].{0,40})?"
-            + "|prologue|epilogue|preface|foreword|introduction|appendix(?:[ \\t:：—–-].{0,40})?"
+            + "|(?:prologue|epilogue|preface|foreword|introduction|acknowledg(?:e)?ments|appendix)(?:$|[ \\t:：—–-].{0,40})"
             + ")[ \\t　]*$");
     private static final Pattern CLASSICAL_HEADING = Pattern.compile(
             "(?m)^[ \\t　]*([\\u4e00-\\u9fff]{1,10}第[〇零一二三四五六七八九十百]+)[ \\t　]*$");
+    private static final Pattern PLACEHOLDER_TITLE = Pattern.compile("^第\\s*\\d+\\s*节$");
+    private static final Pattern TITLE_NOISE = Pattern.compile("[\\s　《》·•・:：\\-—–_.,!?()（）【】\\[\\]]+");
 
     static Book read(File file, String name) throws IOException {
         return read(file, name, false);
@@ -77,6 +81,134 @@ final class BookImporter {
         throw new IOException("书源未返回有效的 EPUB 文件");
     }
 
+    private static final class RawMatch {
+        final int start, end;
+        final String title;
+        RawMatch(int start, int end, String title) {
+            this.start = start;
+            this.end = end;
+            this.title = title;
+        }
+    }
+
+    private static String normalizeTitle(String s) {
+        if (s == null) return "";
+        return TITLE_NOISE.matcher(s).replaceAll("").toLowerCase(Locale.ROOT);
+    }
+
+    private static boolean sameTitle(String a, String b) {
+        String na = normalizeTitle(a), nb = normalizeTitle(b);
+        return !na.isEmpty() && na.equals(nb);
+    }
+
+    static boolean hasDegenerateChapters(List<Book.Chapter> chapters, String bookTitle) {
+        if (chapters == null || chapters.size() < 2) return false;
+        String normBook = normalizeTitle(bookTitle);
+        Map<String, Integer> counts = new HashMap<>();
+        int maxCount = 0, generic = 0;
+        for (Book.Chapter ch : chapters) {
+            String raw = ch.title == null ? "" : ch.title.trim();
+            String norm = normalizeTitle(raw);
+            if (norm.isEmpty() || PLACEHOLDER_TITLE.matcher(raw).matches()
+                    || (!normBook.isEmpty() && norm.equals(normBook))) {
+                generic++;
+            }
+            int c = counts.getOrDefault(norm, 0) + 1;
+            counts.put(norm, c);
+            if (c > maxCount) maxCount = c;
+        }
+        return (maxCount >= 2 && maxCount * 5 >= chapters.size() * 3)
+                || (generic >= 2 && generic * 2 >= chapters.size());
+    }
+
+    private static int distinctTitleCount(List<Book.Chapter> chapters) {
+        Set<String> seen = new HashSet<>();
+        for (Book.Chapter ch : chapters) seen.add(normalizeTitle(ch.title));
+        return seen.size();
+    }
+
+    private static String firstNonEmptyLine(String text, int start, int limit) {
+        int i = start;
+        while (i < limit && Character.isWhitespace(text.charAt(i))) i++;
+        if (i >= limit) return "";
+        int end = text.indexOf('\n', i);
+        if (end < 0 || end > limit) end = limit;
+        return text.substring(i, end).trim();
+    }
+
+    private static String extractFirstHeading(String prose, String bookTitle) {
+        int pos = 0, len = prose.length();
+        for (int line = 0; line < 2 && pos < len; line++) {
+            while (pos < len && Character.isWhitespace(prose.charAt(pos))) pos++;
+            if (pos >= len) break;
+            int nl = prose.indexOf('\n', pos);
+            int end = nl < 0 ? len : nl;
+            String text = prose.substring(pos, end).trim();
+            if (text.length() <= 80 && HEADING.matcher(text).matches()) return text;
+            if (!sameTitle(text, bookTitle)) break;
+            pos = end + 1;
+        }
+        return "";
+    }
+
+    private static boolean looksLikeShortTitle(String line, String bookTitle) {
+        if (line.length() < 2 || line.length() > 45 || sameTitle(line, bookTitle)) return false;
+        char last = line.charAt(line.length() - 1);
+        return "。！？；，、,.!?;:：\"”’".indexOf(last) < 0;
+    }
+
+    private static String extractShortFirstLine(String text, int start, int limit, String bookTitle) {
+        int i = start;
+        while (i < limit && Character.isWhitespace(text.charAt(i))) i++;
+        if (i >= limit) return "";
+        int nl = text.indexOf('\n', i);
+        if (nl < 0 || nl >= limit) return "";
+        String first = text.substring(i, nl).trim();
+        if (!looksLikeShortTitle(first, bookTitle)) return "";
+        int rest = nl + 1;
+        while (rest < limit && Character.isWhitespace(text.charAt(rest))) rest++;
+        return rest < limit ? first : "";
+    }
+
+    static List<Book.Chapter> repairChapters(String text, String title, List<Book.Chapter> current) {
+        if (text == null || text.isEmpty()) return null;
+        List<Book.Chapter> detected = detectChapters(text, title);
+        if (detected.size() >= 2 && !hasDegenerateChapters(detected, title)) {
+            return detected;
+        }
+        if (current == null || current.size() < 2) return null;
+        String normBook = normalizeTitle(title);
+        Map<String, Integer> counts = new HashMap<>();
+        String dominant = "";
+        int maxCount = 0;
+        for (Book.Chapter ch : current) {
+            String norm = normalizeTitle(ch.title);
+            int c = counts.getOrDefault(norm, 0) + 1;
+            counts.put(norm, c);
+            if (c > maxCount) { maxCount = c; dominant = norm; }
+        }
+        List<Book.Chapter> relabeled = new ArrayList<>(current.size());
+        for (int i = 0; i < current.size(); i++) {
+            Book.Chapter ch = current.get(i);
+            int nextStart = i + 1 < current.size() ? current.get(i + 1).start : text.length();
+            String norm = normalizeTitle(ch.title);
+            boolean replaceable = norm.isEmpty() || PLACEHOLDER_TITLE.matcher(ch.title).matches()
+                    || (!normBook.isEmpty() && norm.equals(normBook))
+                    || (maxCount >= 2 && maxCount * 2 >= current.size() && norm.equals(dominant));
+            String label = ch.title;
+            if (replaceable) {
+                String candidate = extractShortFirstLine(text, ch.start, nextStart, title);
+                if (!candidate.isEmpty()) label = candidate;
+            }
+            relabeled.add(new Book.Chapter(label, ch.start));
+        }
+        if (distinctTitleCount(relabeled) > distinctTitleCount(current)
+                && !hasDegenerateChapters(relabeled, title)) {
+            return relabeled;
+        }
+        return null;
+    }
+
     static List<Book.Chapter> detectChapters(String text, String title) {
         List<Book.Chapter> chapters = matchChapters(HEADING, text, 1);
         if (chapters.size() < 2) {
@@ -87,20 +219,60 @@ final class BookImporter {
         return chapters;
     }
 
+    private static boolean hasBodyBetween(String text, int from, int to) {
+        for (int i = from; i < to; i++) {
+            if (!Character.isWhitespace(text.charAt(i))) return true;
+        }
+        return false;
+    }
+
     private static List<Book.Chapter> matchChapters(Pattern pattern, String text, int minMatches) {
         Matcher matcher = pattern.matcher(text);
-        List<Book.Chapter> chapters = new ArrayList<>();
-        int lastStart = -1, matched = 0;
-        while (matcher.find() && chapters.size() < Book.MAX_CHAPTERS) {
+        List<RawMatch> raw = new ArrayList<>();
+        int lastStart = -1;
+        while (matcher.find() && raw.size() < Book.MAX_CHAPTERS) {
             int start = matcher.start(1);
             if (start <= lastStart) continue;
-            if (chapters.isEmpty() && start > 0) {
+            raw.add(new RawMatch(start, matcher.end(), matcher.group(1)));
+            lastStart = start;
+        }
+        if (raw.size() < minMatches) return new ArrayList<>();
+        boolean[] hasBody = new boolean[raw.size()];
+        for (int i = 0; i < raw.size(); i++) {
+            int next = i + 1 < raw.size() ? raw.get(i + 1).start : text.length();
+            hasBody[i] = hasBodyBetween(text, raw.get(i).end, next);
+        }
+        boolean[] skip = new boolean[raw.size()];
+        int idx = 0;
+        while (idx < raw.size()) {
+            if (hasBody[idx]) { idx++; continue; }
+            int j = idx;
+            while (j < raw.size() && !hasBody[j]) j++;
+            if (j - idx >= 3) {
+                for (int k = idx; k < j; k++) skip[k] = true;
+                // Also skip the final entry of a contiguous TOC block if its title repeats later.
+                if (j < raw.size()) {
+                    String tailNorm = normalizeTitle(raw.get(j).title);
+                    for (int m = j + 1; m < raw.size(); m++) {
+                        if (tailNorm.equals(normalizeTitle(raw.get(m).title))) {
+                            skip[j] = true;
+                            break;
+                        }
+                    }
+                }
+            }
+            idx = j;
+        }
+        List<Book.Chapter> chapters = new ArrayList<>();
+        int matched = 0;
+        for (int i = 0; i < raw.size() && chapters.size() < Book.MAX_CHAPTERS; i++) {
+            if (skip[i]) continue;
+            RawMatch m = raw.get(i);
+            if (chapters.isEmpty() && m.start > 0) {
                 chapters.add(new Book.Chapter("开篇", 0));
-                lastStart = 0;
                 if (chapters.size() >= Book.MAX_CHAPTERS) break;
             }
-            chapters.add(new Book.Chapter(matcher.group(1), start));
-            lastStart = start;
+            chapters.add(new Book.Chapter(m.title, m.start));
             matched++;
         }
         return matched >= minMatches ? chapters : new ArrayList<>();
@@ -190,7 +362,12 @@ final class BookImporter {
 
         private static String path(String base, String href) throws IOException {
             String local = href.split("[?#]", 2)[0];
-            String decoded = URLDecoder.decode(local.replace("+", "%2B"), "UTF-8");
+            String decoded;
+            try {
+                decoded = URLDecoder.decode(local.replace("+", "%2B"), "UTF-8");
+            } catch (IllegalArgumentException e) {
+                decoded = local;
+            }
             if (decoded.startsWith("/") || decoded.contains(":") || decoded.contains("\\")) {
                 throw new IOException("EPUB 包含无效的章节路径");
             }
@@ -450,10 +627,16 @@ final class BookImporter {
             return map;
         }
 
+        private static int countEntries(Map<String, List<TocEntry>> map) {
+            int n = 0;
+            for (List<TocEntry> list : map.values()) n += list.size();
+            return n;
+        }
+
         private Map<String, List<TocEntry>> readToc(Document opf, String folder,
                                                     List<Element> manifestItems, Map<String, Element> manifest) {
-            Element fallbackNav = null;
-            String fallbackNavFolder = folder;
+            Map<String, List<TocEntry>> navToc = Collections.emptyMap();
+            Map<String, List<TocEntry>> fallbackNavToc = Collections.emptyMap();
             for (Element item : manifestItems) {
                 if (!hasProperty(item, "nav") || !isHtml(item.attr("media-type"))) continue;
                 try {
@@ -461,19 +644,19 @@ final class BookImporter {
                     String navFolder = navPath.substring(0, navPath.lastIndexOf('/') + 1);
                     Document navDoc = document(navPath, false);
                     for (Element nav : navDoc.getElementsByTag("nav")) {
-                        if (fallbackNav == null) {
-                            fallbackNav = nav;
-                            fallbackNavFolder = navFolder;
-                        }
-                        if (hasToken(nav.attr("epub:type"), "toc") || hasToken(nav.attr("type"), "toc")) {
-                            Map<String, List<TocEntry>> result = readNav(nav, navFolder);
-                            if (!result.isEmpty()) return result;
+                        if (fallbackNavToc.isEmpty()) fallbackNavToc = readNav(nav, navFolder);
+                        if (hasToken(nav.attr("epub:type"), "toc")
+                                || hasToken(nav.attr("type"), "toc")
+                                || hasToken(nav.attr("role"), "doc-toc")) {
+                            Map<String, List<TocEntry>> candidate = readNav(nav, navFolder);
+                            if (countEntries(candidate) > countEntries(navToc)) navToc = candidate;
                         }
                     }
                 } catch (IOException | IllegalArgumentException ignored) { }
                 break;
             }
 
+            Map<String, List<TocEntry>> ncxToc = Collections.emptyMap();
             Element ncxItem = null;
             for (Element spineEl : opf.getAllElements()) {
                 if ("spine".equals(localName(spineEl))) {
@@ -485,7 +668,11 @@ final class BookImporter {
             if (ncxItem == null) {
                 for (Element item : manifestItems) {
                     String mime = item.attr("media-type").split(";", 2)[0].trim().toLowerCase(Locale.ROOT);
-                    if ("application/x-dtbncx+xml".equals(mime)) { ncxItem = item; break; }
+                    String href = item.attr("href").trim().toLowerCase(Locale.ROOT);
+                    if ("application/x-dtbncx+xml".equals(mime) || href.endsWith(".ncx")) {
+                        ncxItem = item;
+                        break;
+                    }
                 }
             }
             if (ncxItem != null) {
@@ -511,15 +698,26 @@ final class BookImporter {
                         addToc(map, tocEntry(ncxFolder, src, label), count);
                         if (count[0] >= Book.MAX_CHAPTERS) break;
                     }
-                    if (!map.isEmpty()) return map;
+                    ncxToc = map;
                 } catch (IOException | IllegalArgumentException ignored) { }
             }
 
-            if (fallbackNav != null) {
-                Map<String, List<TocEntry>> result = readNav(fallbackNav, fallbackNavFolder);
-                if (!result.isEmpty()) return result;
+            int navCount = countEntries(navToc), ncxCount = countEntries(ncxToc);
+            if (navCount >= 2 && navCount >= ncxCount) return navToc;
+            if (ncxCount > navCount && ncxCount > 0) return ncxToc;
+            if (navCount > 0) return navToc;
+            return fallbackNavToc;
+        }
+
+        private static String pickHeading(Element body, String bookTitle) {
+            String first = "";
+            for (Element h : body.select("h1,h2,h3,h4")) {
+                String text = h.text().replaceAll("\\s+", " ").trim();
+                if (text.isEmpty()) continue;
+                if (first.isEmpty()) first = text;
+                if (!sameTitle(text, bookTitle)) return text;
             }
-            return Collections.emptyMap();
+            return first;
         }
 
         private static Element findAnchor(Element body, TocEntry entry) {
@@ -554,6 +752,11 @@ final class BookImporter {
             Map<String, Element> manifest = new HashMap<>();
             for (Element item : manifestItems) manifest.put(item.attr("id"), item);
             Map<String, List<TocEntry>> toc = readToc(opf, folder, manifestItems, manifest);
+            Map<String, List<TocEntry>> tocLower = new HashMap<>();
+            for (Map.Entry<String, List<TocEntry>> e : toc.entrySet()) {
+                tocLower.putIfAbsent(e.getKey().toLowerCase(Locale.ROOT), e.getValue());
+            }
+            boolean hasRichToc = countEntries(toc) >= 2;
             List<Book.Chapter> chapters = new ArrayList<>();
             StringBuilder text = new StringBuilder();
             int refs = 0, lastStart = -1;
@@ -568,9 +771,11 @@ final class BookImporter {
                 Document page = document(filePath, false);
                 Element body = page.body();
                 body.select("script,style,svg,iframe,noscript,object,template,[hidden]").remove();
-                Element heading = body.selectFirst("h1,h2,h3,h4");
-                String fallbackLabel = (heading == null ? page.title() : heading.text()).trim();
+                String headingLabel = pickHeading(body, title);
+                String pageTitle = page.title().replaceAll("\\s+", " ").trim();
+                String fallbackLabel = !headingLabel.isEmpty() ? headingLabel : pageTitle;
                 List<TocEntry> fileToc = toc.get(filePath);
+                if (fileToc == null) fileToc = tocLower.get(filePath.toLowerCase(Locale.ROOT));
                 List<TocEntry> anchored = new ArrayList<>();
                 String sentinel = null;
                 if (fileToc != null && !fileToc.isEmpty()) {
@@ -656,7 +861,8 @@ final class BookImporter {
                         deduped.add(new AnchorCandidate(0, 0, label));
                     }
                     if (chapters.isEmpty() && deduped.get(0).offset > 0 && chapters.size() < Book.MAX_CHAPTERS) {
-                        String label = !fallbackLabel.isEmpty() ? fallbackLabel : title;
+                        String label = !fallbackLabel.isEmpty() && !sameTitle(fallbackLabel, deduped.get(0).title)
+                                ? fallbackLabel : (!title.isEmpty() && !sameTitle(title, deduped.get(0).title) ? title : "开篇");
                         chapters.add(new Book.Chapter(label, 0));
                         lastStart = 0;
                     }
@@ -668,17 +874,42 @@ final class BookImporter {
                         lastStart = abs;
                     }
                 } else if (chapters.size() < Book.MAX_CHAPTERS && base > lastStart) {
-                    String label = fallbackLabel.isEmpty() ? "第 " + (chapters.size() + 1) + " 节" : fallbackLabel;
-                    chapters.add(new Book.Chapter(label, base));
-                    lastStart = base;
+                    boolean hasDistinctHeading = !headingLabel.isEmpty() && !sameTitle(headingLabel, title);
+                    if (hasRichToc && !chapters.isEmpty() && !hasDistinctHeading) {
+                        // Continuation chunk split out by Calibre/converters: append prose to current chapter.
+                    } else {
+                        List<Book.Chapter> inline = !hasRichToc ? matchChapters(HEADING, prose, 1) : Collections.emptyList();
+                        if (!inline.isEmpty() && !(inline.size() == 1 && "开篇".equals(inline.get(0).title))) {
+                            for (int ci = 0; ci < inline.size() && chapters.size() < Book.MAX_CHAPTERS; ci++) {
+                                Book.Chapter c = inline.get(ci);
+                                if (ci == 0 && "开篇".equals(c.title) && !chapters.isEmpty()) {
+                                    // Skip synthetic "开篇" before an explicit heading mid-book (e.g. repeated book-title banner).
+                                    String prefixLine = firstNonEmptyLine(prose, 0, c.start < prose.length() ? inline.get(1).start : prose.length());
+                                    if (sameTitle(prefixLine, title)) continue;
+                                }
+                                int abs = base + c.start;
+                                if (abs <= lastStart) continue;
+                                chapters.add(new Book.Chapter(c.title, abs));
+                                lastStart = abs;
+                            }
+                        } else {
+                            String proseHeading = extractFirstHeading(prose, title);
+                            String label = hasDistinctHeading ? headingLabel : proseHeading;
+                            if (label.isEmpty() && !pageTitle.isEmpty() && !sameTitle(pageTitle, title)) label = pageTitle;
+                            if (label.isEmpty()) label = extractShortFirstLine(prose, 0, prose.length(), title);
+                            if (label.isEmpty()) label = !fallbackLabel.isEmpty() ? fallbackLabel : "第 " + (chapters.size() + 1) + " 节";
+                            chapters.add(new Book.Chapter(label, base));
+                            lastStart = base;
+                        }
+                    }
                 }
                 text.append(prose);
             }
             if (chapters.isEmpty()) throw new IOException("没有找到可阅读的 EPUB 正文");
             String fullText = text.toString();
-            if (chapters.size() == 1) {
-                List<Book.Chapter> detected = detectChapters(fullText, chapters.get(0).title);
-                if (detected.size() > 1) chapters = detected;
+            if (chapters.size() == 1 || hasDegenerateChapters(chapters, title)) {
+                List<Book.Chapter> repaired = repairChapters(fullText, title, chapters);
+                if (repaired != null) chapters = repaired;
             }
             byte[] cover = extractCover(opf, folder, manifestItems, manifest);
             return new Book(id, title, author, fullText, chapters, cover);

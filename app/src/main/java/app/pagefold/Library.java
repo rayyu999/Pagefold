@@ -183,10 +183,10 @@ final class Library {
         try (InputStream in = bookFile(id).openRead()) {
             book = Book.read(id, in, true);
         }
-        if (book.chapters.size() == 1) {
-            List<Book.Chapter> detected = BookImporter.detectChapters(book.text, book.title);
-            if (detected.size() > 1) {
-                Book upgraded = new Book(book.id, book.title, book.author, book.text, detected);
+        if (book.chapters.size() == 1 || BookImporter.hasDegenerateChapters(book.chapters, book.title)) {
+            List<Book.Chapter> repaired = BookImporter.repairChapters(book.text, book.title, book.chapters);
+            if (repaired != null) {
+                Book upgraded = new Book(book.id, book.title, book.author, book.text, repaired);
                 try { store(upgraded); } catch (IOException ignored) { }
                 return upgraded;
             }
@@ -247,6 +247,14 @@ final class Library {
                 Book existing = open(book.id);
                 if (book.cover != null && !coverFile(book.id).getBaseFile().exists()) {
                     storeCover(book.id, book.cover);
+                }
+                boolean replaceChapters = existing.text.equals(book.text)
+                        && !BookImporter.hasDegenerateChapters(book.chapters, book.title)
+                        && (BookImporter.hasDegenerateChapters(existing.chapters, existing.title)
+                            || (existing.chapters.size() == 1 && book.chapters.size() > 1));
+                if (replaceChapters) {
+                    store(book);
+                    return book;
                 }
                 return existing;
             } catch (IOException ignored) { /* Repair damaged copy. */ }

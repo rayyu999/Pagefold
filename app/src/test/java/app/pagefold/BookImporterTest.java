@@ -438,4 +438,111 @@ public class BookImporterTest {
         assertEquals(1, prose.chapters.size());
         assertEquals("随笔", prose.chapters.get(0).title);
     }
+
+    @Test public void calibreSplitEpubWithStubNavPrefersNcxAndMergesContinuationChunks() throws Exception {
+        File file = dir.newFile();
+        try (ZipOutputStream zip = new ZipOutputStream(new FileOutputStream(file))) {
+            entry(zip, "META-INF/container.xml",
+                    "<container><rootfiles><rootfile full-path='content.opf'/></rootfiles></container>");
+            entry(zip, "content.opf", "<package><metadata xmlns:dc='urn:dc'><dc:title>彼得·林奇的成功投资</dc:title></metadata>"
+                    + "<manifest>"
+                    + "<item id='nav' properties='nav' href='nav.xhtml' media-type='application/xhtml+xml'/>"
+                    + "<item id='ncx' href='toc.ncx' media-type='application/x-dtbncx+xml'/>"
+                    + "<item id='s0' href='split_000.html' media-type='application/xhtml+xml'/>"
+                    + "<item id='s1' href='split_001.html' media-type='application/xhtml+xml'/>"
+                    + "<item id='s2' href='split_002.html' media-type='application/xhtml+xml'/>"
+                    + "<item id='s3' href='split_003.html' media-type='application/xhtml+xml'/>"
+                    + "</manifest><spine toc='ncx'>"
+                    + "<itemref idref='s0'/><itemref idref='s1'/><itemref idref='s2'/><itemref idref='s3'/>"
+                    + "</spine></package>");
+            // Stub nav with only 1 book-title entry should not shadow the full NCX.
+            entry(zip, "nav.xhtml", "<html xmlns:epub='http://www.idpf.org/2007/ops'><body>"
+                    + "<nav epub:type='toc'><ol><li><a href='split_000.html'>彼得·林奇的成功投资</a></li></ol></nav></body></html>");
+            entry(zip, "toc.ncx", "<ncx><navMap>"
+                    + "<navPoint id='n1'><navLabel><text>译者序</text></navLabel><content src='split_000.html'/></navPoint>"
+                    + "<navPoint id='n2'><navLabel><text>第1章 成为选股者</text></navLabel><content src='split_001.html'/></navPoint>"
+                    + "<navPoint id='n3'><navLabel><text>第2章 华尔街的蠢话</text></navLabel><content src='split_003.html'/></navPoint>"
+                    + "</navMap></ncx>");
+            entry(zip, "split_000.html", "<html><head><title>彼得·林奇的成功投资</title></head><body><p>译者序正文。</p></body></html>");
+            entry(zip, "split_001.html", "<html><head><title>彼得·林奇的成功投资</title></head><body><p>第一章前半段。</p></body></html>");
+            // Un-indexed Calibre continuation chunk for chapter 1: no heading, book title in <title>.
+            entry(zip, "split_002.html", "<html><head><title>彼得·林奇的成功投资</title></head><body><p>第一章后半段续页。</p></body></html>");
+            entry(zip, "split_003.html", "<html><head><title>彼得·林奇的成功投资</title></head><body><p>第二章正文。</p></body></html>");
+        }
+        Book book = BookImporter.read(file, "lynch.epub");
+        assertEquals(3, book.chapters.size());
+        assertEquals("译者序", book.chapters.get(0).title);
+        assertEquals("第1章 成为选股者", book.chapters.get(1).title);
+        assertEquals("第2章 华尔街的蠢话", book.chapters.get(2).title);
+        assertTrue(book.text.contains("第一章后半段续页。"));
+        assertTrue(book.chapters.get(1).start < book.text.indexOf("第一章后半段续页。"));
+        assertTrue(book.text.indexOf("第一章后半段续页。") < book.chapters.get(2).start);
+    }
+
+    @Test public void epubWithRepeatedBookTitlePagesAndInlineTocRepairsRealChapters() throws Exception {
+        File file = dir.newFile();
+        try (ZipOutputStream zip = new ZipOutputStream(new FileOutputStream(file))) {
+            entry(zip, "META-INF/container.xml",
+                    "<container><rootfiles><rootfile full-path='content.opf'/></rootfiles></container>");
+            entry(zip, "content.opf", "<package><metadata xmlns:dc='urn:dc'><dc:title>彼得·林奇的成功投资</dc:title></metadata>"
+                    + "<manifest>"
+                    + "<item id='s0' href='p0.html' media-type='application/xhtml+xml'/>"
+                    + "<item id='s1' href='p1.html' media-type='application/xhtml+xml'/>"
+                    + "<item id='s2' href='p2.html' media-type='application/xhtml+xml'/>"
+                    + "<item id='s3' href='p3.html' media-type='application/xhtml+xml'/>"
+                    + "</manifest><spine>"
+                    + "<itemref idref='s0'/><itemref idref='s1'/><itemref idref='s2'/><itemref idref='s3'/>"
+                    + "</spine></package>");
+            // Inline TOC page followed by chapters using <p> tags and repeated <h1> book title.
+            entry(zip, "p0.html", "<html><head><title>彼得·林奇的成功投资</title></head><body>"
+                    + "<h1>彼得·林奇的成功投资</h1>"
+                    + "<p>目录</p><p>译者序</p><p>第1章 成为选股者</p><p>第2章 华尔街的蠢话</p><p>第3章 这是赌博吗</p>"
+                    + "</body></html>");
+            entry(zip, "p1.html", "<html><head><title>彼得·林奇的成功投资</title></head><body>"
+                    + "<h1>彼得·林奇的成功投资</h1><p>译者序</p><p>这是译者序的正文内容。</p></body></html>");
+            entry(zip, "p2.html", "<html><head><title>彼得·林奇的成功投资</title></head><body>"
+                    + "<p>第1章 成为选股者</p><p>选股并不神秘。</p>"
+                    + "<p>第2章 华尔街的蠢话</p><p>不要盲从专家。</p></body></html>");
+            entry(zip, "p3.html", "<html><head><title>彼得·林奇的成功投资</title></head><body>"
+                    + "<p>第3章 这是赌博吗</p><p>投资不同于赌博。</p></body></html>");
+        }
+        Book book = BookImporter.read(file, "lynch-notoc.epub");
+        assertFalse(BookImporter.hasDegenerateChapters(book.chapters, book.title));
+        java.util.List<String> titles = new java.util.ArrayList<>();
+        for (Book.Chapter ch : book.chapters) titles.add(ch.title);
+        assertTrue(titles.contains("译者序"));
+        assertTrue(titles.contains("第1章 成为选股者"));
+        assertTrue(titles.contains("第2章 华尔街的蠢话"));
+        assertTrue(titles.contains("第3章 这是赌博吗"));
+        // Inline TOC block should not create duplicate empty chapters.
+        assertEquals(1, java.util.Collections.frequency(titles, "第1章 成为选股者"));
+        assertEquals(1, java.util.Collections.frequency(titles, "第2章 华尔街的蠢话"));
+        assertEquals(1, java.util.Collections.frequency(titles, "第3章 这是赌博吗"));
+    }
+
+    @Test public void detectsAndRepairsDegenerateSavedChaptersWithoutTouchingNormalBooks() throws Exception {
+        String text = "译者序\n先说几句。\n\n第1章 成为选股者\n正文一。\n\n第2章 华尔街的蠢话\n正文二。";
+        java.util.List<Book.Chapter> broken = java.util.Arrays.asList(
+                new Book.Chapter("彼得·林奇的成功投资", 0),
+                new Book.Chapter("彼得·林奇的成功投资", text.indexOf("第1章")),
+                new Book.Chapter("彼得·林奇的成功投资", text.indexOf("第2章")));
+        assertTrue(BookImporter.hasDegenerateChapters(broken, "彼得·林奇的成功投资"));
+        java.util.List<Book.Chapter> repaired = BookImporter.repairChapters(text, "彼得·林奇的成功投资", broken);
+        assertNotNull(repaired);
+        assertEquals(3, repaired.size());
+        assertEquals("译者序", repaired.get(0).title);
+        assertEquals("第1章 成为选股者", repaired.get(1).title);
+        assertEquals("第2章 华尔街的蠢话", repaired.get(2).title);
+        assertFalse(BookImporter.hasDegenerateChapters(repaired, "彼得·林奇的成功投资"));
+
+        // Non-standard essay titles at existing chapter starts still get relabeled from first line.
+        String essays = "价值投资的起点\n这是第一篇正文。\n\n如何看懂财报\n这是第二篇正文。";
+        java.util.List<Book.Chapter> essayBroken = java.util.Arrays.asList(
+                new Book.Chapter("彼得·林奇的成功投资", 0),
+                new Book.Chapter("彼得·林奇的成功投资", essays.indexOf("如何看懂财报")));
+        java.util.List<Book.Chapter> relabeled = BookImporter.repairChapters(essays, "彼得·林奇的成功投资", essayBroken);
+        assertNotNull(relabeled);
+        assertEquals("价值投资的起点", relabeled.get(0).title);
+        assertEquals("如何看懂财报", relabeled.get(1).title);
+    }
 }
