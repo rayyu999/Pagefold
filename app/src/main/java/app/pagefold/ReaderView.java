@@ -18,7 +18,7 @@ final class ReaderView extends FrameLayout implements PageView.Listener {
     private final PageView page;
     private final LinearLayout body, top, bottom;
     private final Corner corner;
-    private final TextView foot;
+    private final TextView head, foot;
     private TextView currentTitle, location, percent, prev, next, foldLabel;
     private ImageView foldIcon;
     private SeekBar seek;
@@ -44,6 +44,16 @@ final class ReaderView extends FrameLayout implements PageView.Listener {
         foot.setGravity(Gravity.CENTER);
         foot.setLetterSpacing(.06f);
         addView(foot, new LayoutParams(MATCH, dp(host, 62), Gravity.BOTTOM));
+        head = label(host, "", 12, 0);
+        head.setGravity(Gravity.CENTER_VERTICAL | Gravity.END);
+        head.setLetterSpacing(.04f);
+        pad(head, 8, 0, 8, 0);
+        action(head, 0, 8, () -> drawer(false));
+        LayoutParams headParams = new LayoutParams(MATCH, dp(host, 48), Gravity.TOP);
+        headParams.topMargin = dp(host, 4);
+        headParams.setMarginStart(dp(host, 20));
+        headParams.setMarginEnd(dp(host, 62));
+        addView(head, headParams);
         corner = new Corner();
         corner.setOnClickListener(v -> toggleFold());
         addView(corner, new LayoutParams(dp(host, 58), dp(host, 58), Gravity.TOP | Gravity.END));
@@ -64,6 +74,7 @@ final class ReaderView extends FrameLayout implements PageView.Listener {
         int font = library.prefs.getInt("font", 0);
         host.paper(colors.paper, colors.dark);
         setBackgroundColor(colors.paper);
+        head.setTextColor(colors.muted);
         foot.setTextColor(colors.muted);
         buildTools();
         float px = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, fontSize, getResources().getDisplayMetrics());
@@ -86,6 +97,8 @@ final class ReaderView extends FrameLayout implements PageView.Listener {
         top.addView(shelf, lp(host, 64, 48));
         currentTitle = label(host, "", 15, colors.ink);
         currentTitle.setTypeface(BOLD);
+        pad(currentTitle, 6, 0, 6, 0);
+        action(currentTitle, 0, 8, () -> drawer(false));
         top.addView(currentTitle, flex(host, 48));
         top.addView(tool(R.drawable.g_list, "目录", () -> drawer(false)));
         LinearLayout mark = tool(R.drawable.g_fold, "折角", this::toggleFold);
@@ -157,8 +170,12 @@ final class ReaderView extends FrameLayout implements PageView.Listener {
         String label = book.chapters.get(chapter).title;
         library.save(book.id, state, label);
         currentTitle.setText(label);
+        head.setText(label);
+        head.setContentDescription("当前章节：" + label + "，点按打开目录");
         String marker = state.percent == 100 ? "读完" : state.percent + "%";
-        foot.setText(marker);
+        foot.setText(book.chapters.size() > 1
+                ? "第 " + (chapter + 1) + " / " + book.chapters.size() + " 章  ·  " + marker
+                : marker);
         location.setText("第 " + (chapter + 1) + " / " + book.chapters.size() + " 章");
         percent.setText(marker);
         seek.setProgress(state.percent == 100 ? book.length - 1 : anchor);
@@ -200,6 +217,7 @@ final class ReaderView extends FrameLayout implements PageView.Listener {
     private void chrome() {
         top.setVisibility(tools ? VISIBLE : GONE);
         bottom.setVisibility(tools ? VISIBLE : GONE);
+        head.setVisibility(tools ? GONE : VISIBLE);
         corner.setVisibility(tools ? GONE : VISIBLE);
         foot.setVisibility(tools ? GONE : VISIBLE);
     }
@@ -242,7 +260,9 @@ final class ReaderView extends FrameLayout implements PageView.Listener {
         LinearLayout meta = column(host);
         meta.addView(title(host, book.title, 20, colors.ink));
         space(meta, 4);
-        meta.addView(label(host, book.author.isEmpty() ? "本地导入" : book.author, 12, colors.muted));
+        String byline = book.author.isEmpty() ? "本地导入" : book.author;
+        if (book.chapters.size() > 1) byline += "  ·  共 " + book.chapters.size() + " 章";
+        meta.addView(label(host, byline, 12, colors.muted));
         header.addView(meta, flex(host, WRAP));
         header.addView(button(host, R.drawable.g_close, "关闭", colors.ink, this::dismiss));
         panel.addView(header);
@@ -280,9 +300,12 @@ final class ReaderView extends FrameLayout implements PageView.Listener {
                     int offset = getItem(i);
                     boolean active = marks ? offset >= start && offset < end : chapter == i;
                     LinearLayout line = row(host);
+                    View bar = new View(host);
+                    bar.setBackgroundColor(active ? colors.accent : 0);
+                    line.addView(bar, lp(host, 3, MATCH));
                     LinearLayout text = column(host);
-                    pad(text, 20, 14, 10, 14);
-                    String label = book.chapters.get(book.chapterAt(offset)).title;
+                    pad(text, 17, 14, 10, 14);
+                    String label = marks ? book.chapters.get(book.chapterAt(offset)).title : book.chapters.get(i).title;
                     text.addView(label(host, label, 15, active ? colors.accent : colors.ink));
                     if (marks) {
                         String excerpt = book.text.substring(offset, Math.min(offset + 80, book.length));
@@ -290,7 +313,11 @@ final class ReaderView extends FrameLayout implements PageView.Listener {
                         text.addView(label(host, excerpt.trim().replace('\n', ' '), 12, colors.muted));
                     }
                     text.setMinimumHeight(dp(host, 50));
-                    action(text, active ? colors.bar : 0, 0, () -> { dismiss(); page.jump(offset); });
+                    action(text, active ? colors.bar : 0, 0, () -> {
+                        dismiss();
+                        if (tools) { tools = false; chrome(); }
+                        page.jump(offset);
+                    });
                     line.addView(text, flex(host, WRAP));
                     if (marks) line.addView(button(host, R.drawable.g_close, "删除折角", colors.muted, () -> {
                         state.folds.remove(offset);

@@ -17,8 +17,17 @@ import java.util.zip.*;
 final class BookImporter {
     static final int MIB = 1024 * 1024;
     private static final Pattern HEADING = Pattern.compile(
-            "(?im)^[ \\t　]*(第[〇零一二三四五六七八九十百千万两0-9０-９]+[章回节卷部篇集].{0,65}"
-            + "|(?:chapter|part|book)\\h+[0-9ivxlcdm]+.{0,60}|前言|序章|序言|楔子|尾声|后记|引子)\\h*$");
+            "(?im)^[ \\t　]*("
+            + "第[〇零一二三四五六七八九十百千万两兩0-9０-９]+[章回节節卷部篇集讲講话話幕辑輯].{0,65}"
+            + "|卷[〇零一二三四五六七八九十百千万两兩上中下0-9０-９]+(?:$|[ \\t　·•、.：:—–-][^。！？；，]{0,50})"
+            + "|[上中下][卷篇部册冊](?:$|[ \\t　·•、.：:—–-][^。！？；，]{0,40})"
+            + "|(?:chapter|part|book|section)\\h+(?:[0-9ivxlcdm]+|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve)(?:$|[:.\\h—–-].{0,60})"
+            + "|前言|序章|序言|自序|总序|總序|序|导言|導言|导读|導讀|绪论|緒論|楔子|引子|尾声|尾聲|后记|後記|终章|終章|跋|附录|附錄"
+            + "|番外(?:[ \\t　：:—–-].{0,40})?"
+            + "|prologue|epilogue|preface|foreword|introduction|appendix(?:[ \\t:：—–-].{0,40})?"
+            + ")[ \\t　]*$");
+    private static final Pattern CLASSICAL_HEADING = Pattern.compile(
+            "(?m)^[ \\t　]*([\\u4e00-\\u9fff]{1,10}第[〇零一二三四五六七八九十百]+)[ \\t　]*$");
 
     static Book read(File file, String name) throws IOException {
         return read(file, name, false);
@@ -68,20 +77,42 @@ final class BookImporter {
         throw new IOException("书源未返回有效的 EPUB 文件");
     }
 
+    static List<Book.Chapter> detectChapters(String text, String title) {
+        List<Book.Chapter> chapters = matchChapters(HEADING, text, 1);
+        if (chapters.size() < 2) {
+            List<Book.Chapter> classical = matchChapters(CLASSICAL_HEADING, text, 2);
+            if (!classical.isEmpty()) chapters = classical;
+        }
+        if (chapters.isEmpty()) chapters.add(new Book.Chapter(title, 0));
+        return chapters;
+    }
+
+    private static List<Book.Chapter> matchChapters(Pattern pattern, String text, int minMatches) {
+        Matcher matcher = pattern.matcher(text);
+        List<Book.Chapter> chapters = new ArrayList<>();
+        int lastStart = -1, matched = 0;
+        while (matcher.find() && chapters.size() < Book.MAX_CHAPTERS) {
+            int start = matcher.start(1);
+            if (start <= lastStart) continue;
+            if (chapters.isEmpty() && start > 0) {
+                chapters.add(new Book.Chapter("开篇", 0));
+                lastStart = 0;
+                if (chapters.size() >= Book.MAX_CHAPTERS) break;
+            }
+            chapters.add(new Book.Chapter(matcher.group(1), start));
+            lastStart = start;
+            matched++;
+        }
+        return matched >= minMatches ? chapters : new ArrayList<>();
+    }
+
     static Book plain(String id, String title, String author, String content) throws IOException {
         String text = content.replace("\r\n", "\n").replace('\r', '\n')
                 .replace("\ufeff", "").trim();
         if (text.isEmpty() || text.matches("(?s)[\\s　]*") || text.indexOf('\0') >= 0) {
             throw new IOException("没有找到可阅读的文字");
         }
-        Matcher matcher = HEADING.matcher(text);
-        List<Book.Chapter> chapters = new ArrayList<>();
-        while (matcher.find() && chapters.size() < Book.MAX_CHAPTERS) {
-            if (chapters.isEmpty() && matcher.start() != 0) chapters.add(new Book.Chapter("开篇", 0));
-            chapters.add(new Book.Chapter(matcher.group(1), matcher.start()));
-        }
-        if (chapters.isEmpty()) chapters.add(new Book.Chapter(title, 0));
-        return new Book(id, title, author, text, chapters);
+        return new Book(id, title, author, text, detectChapters(text, title));
     }
 
     private static String contentId(File file) throws IOException {
@@ -350,6 +381,164 @@ final class BookImporter {
             return null;
         }
 
+        private static final class TocEntry {
+            final String file, fragment, rawFragment, title;
+            TocEntry(String file, String fragment, String rawFragment, String title) {
+                this.file = file;
+                this.fragment = fragment;
+                this.rawFragment = rawFragment;
+                this.title = title;
+            }
+        }
+
+        private static final class AnchorCandidate {
+            final int offset, order;
+            final String title;
+            AnchorCandidate(int offset, int order, String title) {
+                this.offset = offset;
+                this.order = order;
+                this.title = title;
+            }
+        }
+
+        private static boolean hasToken(String value, String token) {
+            if (value == null || value.trim().isEmpty()) return false;
+            for (String part : value.trim().split("\\s+")) {
+                if (token.equalsIgnoreCase(part)) return true;
+            }
+            return false;
+        }
+
+        private static String decodeFragment(String raw) {
+            if (raw == null || raw.isEmpty()) return "";
+            try {
+                return URLDecoder.decode(raw.replace("+", "%2B"), "UTF-8");
+            } catch (IllegalArgumentException | UnsupportedEncodingException ignored) {
+                return raw;
+            }
+        }
+
+        private static TocEntry tocEntry(String tocFolder, String href, String label) {
+            if (href == null || label == null) return null;
+            String cleanLabel = label.replaceAll("\\s+", " ").trim();
+            if (cleanLabel.isEmpty()) return null;
+            String[] parts = href.trim().split("#", 2);
+            String filePart = parts[0].split("\\?", 2)[0];
+            if (filePart.isEmpty()) return null;
+            String rawFrag = parts.length > 1 ? parts[1] : "";
+            try {
+                String filePath = path(tocFolder, filePart);
+                return new TocEntry(filePath, decodeFragment(rawFrag), rawFrag, cleanLabel);
+            } catch (IOException | IllegalArgumentException ignored) {
+                return null;
+            }
+        }
+
+        private static void addToc(Map<String, List<TocEntry>> map, TocEntry entry, int[] count) {
+            if (entry == null || count[0] >= Book.MAX_CHAPTERS) return;
+            map.computeIfAbsent(entry.file, k -> new ArrayList<>()).add(entry);
+            count[0]++;
+        }
+
+        private Map<String, List<TocEntry>> readNav(Element nav, String navFolder) {
+            Map<String, List<TocEntry>> map = new HashMap<>();
+            int[] count = {0};
+            for (Element link : nav.getElementsByTag("a")) {
+                addToc(map, tocEntry(navFolder, link.attr("href"), link.text()), count);
+                if (count[0] >= Book.MAX_CHAPTERS) break;
+            }
+            return map;
+        }
+
+        private Map<String, List<TocEntry>> readToc(Document opf, String folder,
+                                                    List<Element> manifestItems, Map<String, Element> manifest) {
+            Element fallbackNav = null;
+            String fallbackNavFolder = folder;
+            for (Element item : manifestItems) {
+                if (!hasProperty(item, "nav") || !isHtml(item.attr("media-type"))) continue;
+                try {
+                    String navPath = path(folder, item.attr("href"));
+                    String navFolder = navPath.substring(0, navPath.lastIndexOf('/') + 1);
+                    Document navDoc = document(navPath, false);
+                    for (Element nav : navDoc.getElementsByTag("nav")) {
+                        if (fallbackNav == null) {
+                            fallbackNav = nav;
+                            fallbackNavFolder = navFolder;
+                        }
+                        if (hasToken(nav.attr("epub:type"), "toc") || hasToken(nav.attr("type"), "toc")) {
+                            Map<String, List<TocEntry>> result = readNav(nav, navFolder);
+                            if (!result.isEmpty()) return result;
+                        }
+                    }
+                } catch (IOException | IllegalArgumentException ignored) { }
+                break;
+            }
+
+            Element ncxItem = null;
+            for (Element spineEl : opf.getAllElements()) {
+                if ("spine".equals(localName(spineEl))) {
+                    String tocId = spineEl.attr("toc").trim();
+                    if (!tocId.isEmpty()) ncxItem = manifest.get(tocId);
+                    break;
+                }
+            }
+            if (ncxItem == null) {
+                for (Element item : manifestItems) {
+                    String mime = item.attr("media-type").split(";", 2)[0].trim().toLowerCase(Locale.ROOT);
+                    if ("application/x-dtbncx+xml".equals(mime)) { ncxItem = item; break; }
+                }
+            }
+            if (ncxItem != null) {
+                try {
+                    String ncxPath = path(folder, ncxItem.attr("href"));
+                    String ncxFolder = ncxPath.substring(0, ncxPath.lastIndexOf('/') + 1);
+                    Document ncx = document(ncxPath, true);
+                    Map<String, List<TocEntry>> map = new HashMap<>();
+                    int[] count = {0};
+                    for (Element el : ncx.getAllElements()) {
+                        if (!"navpoint".equals(localName(el))) continue;
+                        String label = "", src = "";
+                        for (Element child : el.children()) {
+                            String ctag = localName(child);
+                            if ("navlabel".equals(ctag) && label.isEmpty()) {
+                                for (Element gchild : child.children()) {
+                                    if ("text".equals(localName(gchild))) { label = gchild.text(); break; }
+                                }
+                            } else if ("content".equals(ctag) && src.isEmpty()) {
+                                src = child.attr("src");
+                            }
+                        }
+                        addToc(map, tocEntry(ncxFolder, src, label), count);
+                        if (count[0] >= Book.MAX_CHAPTERS) break;
+                    }
+                    if (!map.isEmpty()) return map;
+                } catch (IOException | IllegalArgumentException ignored) { }
+            }
+
+            if (fallbackNav != null) {
+                Map<String, List<TocEntry>> result = readNav(fallbackNav, fallbackNavFolder);
+                if (!result.isEmpty()) return result;
+            }
+            return Collections.emptyMap();
+        }
+
+        private static Element findAnchor(Element body, TocEntry entry) {
+            Element target = body.getElementById(entry.fragment);
+            if (target != null) return target;
+            if (!entry.rawFragment.isEmpty() && !entry.rawFragment.equals(entry.fragment)) {
+                target = body.getElementById(entry.rawFragment);
+                if (target != null) return target;
+            }
+            for (Element a : body.getElementsByTag("a")) {
+                String name = a.attr("name");
+                if (name.equals(entry.fragment)
+                        || (!entry.rawFragment.isEmpty() && name.equals(entry.rawFragment))) {
+                    return a;
+                }
+            }
+            return null;
+        }
+
         Book parse(String id, String fallback) throws IOException {
             if (zip.size() > 10000) throw new IOException("EPUB 文件条目过多");
             if (zip.getEntry("META-INF/encryption.xml") != null) throw new IOException("暂不支持加密 EPUB");
@@ -364,9 +553,10 @@ final class BookImporter {
             List<Element> manifestItems = entries(opf, "manifest", "item");
             Map<String, Element> manifest = new HashMap<>();
             for (Element item : manifestItems) manifest.put(item.attr("id"), item);
+            Map<String, List<TocEntry>> toc = readToc(opf, folder, manifestItems, manifest);
             List<Book.Chapter> chapters = new ArrayList<>();
             StringBuilder text = new StringBuilder();
-            int refs = 0;
+            int refs = 0, lastStart = -1;
             for (Element ref : entries(opf, "spine", "itemref")) {
                 if (Thread.currentThread().isInterrupted()) throw new InterruptedIOException();
                 if (++refs > 5000) throw new IOException("EPUB 目录过长");
@@ -374,26 +564,124 @@ final class BookImporter {
                 if (item == null) throw new IOException("EPUB 目录引用不完整");
                 String mime = item.attr("media-type").trim();
                 if (!"application/xhtml+xml".equalsIgnoreCase(mime) && !"text/html".equalsIgnoreCase(mime)) continue;
-                Document page = document(path(folder, item.attr("href")), false);
+                String filePath = path(folder, item.attr("href"));
+                Document page = document(filePath, false);
                 Element body = page.body();
                 body.select("script,style,svg,iframe,noscript,object,template,[hidden]").remove();
                 Element heading = body.selectFirst("h1,h2,h3,h4");
-                String label = heading == null ? page.title() : heading.text();
+                String fallbackLabel = (heading == null ? page.title() : heading.text()).trim();
+                List<TocEntry> fileToc = toc.get(filePath);
+                List<TocEntry> anchored = new ArrayList<>();
+                String sentinel = null;
+                if (fileToc != null && !fileToc.isEmpty()) {
+                    for (TocEntry entry : fileToc) {
+                        if (entry.fragment.isEmpty()) continue;
+                        Element target = findAnchor(body, entry);
+                        if (target != null) {
+                            if (sentinel == null) {
+                                String bodyText = body.wholeText();
+                                sentinel = "\uE000PF";
+                                while (bodyText.contains(sentinel)) sentinel += "X";
+                            }
+                            target.prependText(sentinel + anchored.size() + "\uE001");
+                            anchored.add(entry);
+                        }
+                    }
+                }
                 for (Element block : body.select("p,li,div,h1,h2,h3,h4,h5,h6,blockquote,tr,section")) {
                     block.appendText("\n");
                 }
-                String prose = body.wholeText().replaceAll("[\\t \\x0B\\f\\u00a0]+", " ")
-                        .replaceAll(" *[\\r\\n][\\r\\n ]*", "\n").trim();
+                String raw = body.wholeText().replaceAll("[\\t \\x0B\\f\\u00a0]+", " ")
+                        .replaceAll(" *[\\r\\n][\\r\\n ]*", "\n");
+                int[] anchorOffsets = new int[anchored.size()];
+                Arrays.fill(anchorOffsets, -1);
+                String unstripped = raw;
+                if (sentinel != null) {
+                    StringBuilder clean = new StringBuilder(raw.length());
+                    int pos = 0, slen = sentinel.length();
+                    while (pos < raw.length()) {
+                        int hit = raw.indexOf(sentinel, pos);
+                        if (hit < 0) { clean.append(raw, pos, raw.length()); break; }
+                        clean.append(raw, pos, hit);
+                        int endMark = raw.indexOf('\uE001', hit + slen);
+                        if (endMark > hit + slen) {
+                            try {
+                                int idx = Integer.parseInt(raw.substring(hit + slen, endMark));
+                                if (idx >= 0 && idx < anchorOffsets.length && anchorOffsets[idx] < 0) {
+                                    anchorOffsets[idx] = clean.length();
+                                }
+                                pos = endMark + 1;
+                                continue;
+                            } catch (NumberFormatException ignored) { }
+                        }
+                        clean.append(raw.charAt(hit));
+                        pos = hit + 1;
+                    }
+                    unstripped = clean.toString();
+                }
+                int leadTrim = 0, endTrim = unstripped.length();
+                while (leadTrim < endTrim && Character.isWhitespace(unstripped.charAt(leadTrim))) leadTrim++;
+                while (endTrim > leadTrim && Character.isWhitespace(unstripped.charAt(endTrim - 1))) endTrim--;
+                String prose = unstripped.substring(leadTrim, endTrim);
                 if (prose.isEmpty()) continue;
                 if (text.length() + prose.length() + 2 > Book.MAX_CHARS) throw new IOException("EPUB 文字过多");
                 if (text.length() != 0) text.append("\n\n");
-                if (label.isEmpty()) label = "第 " + (chapters.size() + 1) + " 节";
-                chapters.add(new Book.Chapter(label, text.length()));
+                int base = text.length();
+                if (fileToc != null && !fileToc.isEmpty()) {
+                    List<AnchorCandidate> candidates = new ArrayList<>();
+                    int order = 0, aIdx = 0;
+                    for (TocEntry entry : fileToc) {
+                        if (entry.fragment.isEmpty()) {
+                            candidates.add(new AnchorCandidate(0, order++, entry.title));
+                        } else if (aIdx < anchored.size() && anchored.get(aIdx) == entry) {
+                            int rawOff = anchorOffsets[aIdx++];
+                            if (rawOff >= 0) {
+                                int off = Math.max(0, rawOff - leadTrim);
+                                while (off < prose.length() && Character.isWhitespace(prose.charAt(off))) off++;
+                                if (off < prose.length()) candidates.add(new AnchorCandidate(off, order++, entry.title));
+                            }
+                        }
+                    }
+                    candidates.sort((a, b) -> a.offset != b.offset
+                            ? Integer.compare(a.offset, b.offset) : Integer.compare(a.order, b.order));
+                    List<AnchorCandidate> deduped = new ArrayList<>();
+                    for (AnchorCandidate c : candidates) {
+                        if (deduped.isEmpty() || c.offset > deduped.get(deduped.size() - 1).offset) {
+                            deduped.add(c);
+                        }
+                    }
+                    if (deduped.isEmpty()) {
+                        String label = fileToc.get(0).title;
+                        if (label.isEmpty()) label = fallbackLabel.isEmpty() ? "第 " + (chapters.size() + 1) + " 节" : fallbackLabel;
+                        deduped.add(new AnchorCandidate(0, 0, label));
+                    }
+                    if (chapters.isEmpty() && deduped.get(0).offset > 0 && chapters.size() < Book.MAX_CHAPTERS) {
+                        String label = !fallbackLabel.isEmpty() ? fallbackLabel : title;
+                        chapters.add(new Book.Chapter(label, 0));
+                        lastStart = 0;
+                    }
+                    for (AnchorCandidate c : deduped) {
+                        int abs = base + c.offset;
+                        if (chapters.size() >= Book.MAX_CHAPTERS) break;
+                        if (abs <= lastStart) continue;
+                        chapters.add(new Book.Chapter(c.title, abs));
+                        lastStart = abs;
+                    }
+                } else if (chapters.size() < Book.MAX_CHAPTERS && base > lastStart) {
+                    String label = fallbackLabel.isEmpty() ? "第 " + (chapters.size() + 1) + " 节" : fallbackLabel;
+                    chapters.add(new Book.Chapter(label, base));
+                    lastStart = base;
+                }
                 text.append(prose);
             }
             if (chapters.isEmpty()) throw new IOException("没有找到可阅读的 EPUB 正文");
+            String fullText = text.toString();
+            if (chapters.size() == 1) {
+                List<Book.Chapter> detected = detectChapters(fullText, chapters.get(0).title);
+                if (detected.size() > 1) chapters = detected;
+            }
             byte[] cover = extractCover(opf, folder, manifestItems, manifest);
-            return new Book(id, title, author, text.toString(), chapters, cover);
+            return new Book(id, title, author, fullText, chapters, cover);
         }
     }
 }

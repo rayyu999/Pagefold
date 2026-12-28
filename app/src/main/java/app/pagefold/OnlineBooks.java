@@ -71,8 +71,9 @@ final class OnlineBooks {
             List<Book.Chapter> chapters = book.chapters;
             if (chapters.size() < 2) return 0;
             if (kind == Kind.CHUANSHUO) {
-                int i = "关于我们".equals(chapters.get(0).title) ? 1 : 0;
-                if ("目录".equals(chapters.get(i).title)) i++;
+                int i = ("关于我们".equals(chapters.get(0).title)
+                        || book.text.startsWith("关于我们", chapters.get(0).start)) ? 1 : 0;
+                if (i < chapters.size() && "目录".equals(chapters.get(i).title)) i++;
                 return i < chapters.size() ? chapters.get(i).start : 0;
             }
             if (kind != Kind.WIKI) return 0;

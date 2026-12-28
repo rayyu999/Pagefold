@@ -179,9 +179,19 @@ final class Library {
     }
 
     Book open(String id) throws IOException {
+        Book book;
         try (InputStream in = bookFile(id).openRead()) {
-            return Book.read(id, in, true);
+            book = Book.read(id, in, true);
         }
+        if (book.chapters.size() == 1) {
+            List<Book.Chapter> detected = BookImporter.detectChapters(book.text, book.title);
+            if (detected.size() > 1) {
+                Book upgraded = new Book(book.id, book.title, book.author, book.text, detected);
+                try { store(upgraded); } catch (IOException ignored) { }
+                return upgraded;
+            }
+        }
+        return book;
     }
 
     private void store(Book book) throws IOException {

@@ -290,4 +290,152 @@ public class BookImporterTest {
         assertNull(book.cover);
         assertEquals("荷塘月色正文", book.text);
     }
+
+    @Test public void parsesEpub3NavWithIntraFileFragmentsAndIgnoresLandmarks() throws Exception {
+        File file = dir.newFile();
+        try (ZipOutputStream zip = new ZipOutputStream(new FileOutputStream(file))) {
+            entry(zip, "META-INF/container.xml",
+                    "<container><rootfiles><rootfile full-path='OEBPS/content.opf'/></rootfiles></container>");
+            entry(zip, "OEBPS/content.opf", "<package><metadata xmlns:dc='urn:dc'><dc:title>合订本</dc:title></metadata>"
+                    + "<manifest>"
+                    + "<item id='nav' properties='nav' href='nav.xhtml' media-type='application/xhtml+xml'/>"
+                    + "<item id='body' href='all.xhtml' media-type='application/xhtml+xml'/>"
+                    + "</manifest><spine><itemref idref='body'/></spine></package>");
+            entry(zip, "OEBPS/nav.xhtml", "<html xmlns:epub='http://www.idpf.org/2007/ops'><body>"
+                    + "<nav epub:type='toc'><ol>"
+                    + "<li><a href='all.xhtml#ch1'>第一章 起步</a></li>"
+                    + "<li><a href='all.xhtml#ch2'>第二章 深化</a></li>"
+                    + "<li><a href='all.xhtml#%E8%B5%B4%E7%BE%8E%E6%95%A3%E8%AE%B0'>赴美散记</a></li>"
+                    + "</ol></nav>"
+                    + "<nav epub:type='landmarks'><ol>"
+                    + "<li><a href='all.xhtml#landmark'>不应该进入目录</a></li>"
+                    + "</ol></nav></body></html>");
+            entry(zip, "OEBPS/all.xhtml", "<html><body>"
+                    + "<p>扉页说明</p>"
+                    + "<h2 id='ch1'>第一章 起步</h2><p>第一段正文。</p>"
+                    + "<h2 id='ch2'>第二章 深化</h2><p>第二段正文。</p>"
+                    + "<h2 id='赴美散记'>赴美散记</h2><p id='landmark'>第三段正文。</p>"
+                    + "</body></html>");
+        }
+        Book book = BookImporter.read(file, "epub3-nav.epub");
+        assertEquals(4, book.chapters.size());
+        assertEquals(0, book.chapters.get(0).start);
+        assertEquals("第一章 起步", book.chapters.get(1).title);
+        assertTrue(book.text.substring(book.chapters.get(1).start).startsWith("第一章 起步"));
+        assertEquals("第二章 深化", book.chapters.get(2).title);
+        assertTrue(book.text.substring(book.chapters.get(2).start).startsWith("第二章 深化"));
+        assertEquals("赴美散记", book.chapters.get(3).title);
+        assertTrue(book.text.substring(book.chapters.get(3).start).startsWith("赴美散记"));
+        for (Book.Chapter ch : book.chapters) assertNotEquals("不应该进入目录", ch.title);
+
+        ByteArrayOutputStream buf = new ByteArrayOutputStream();
+        book.write(buf);
+        Book roundTrip = Book.read(book.id, new ByteArrayInputStream(buf.toByteArray()), true);
+        assertEquals(4, roundTrip.chapters.size());
+        assertEquals(book.chapters.get(3).start, roundTrip.chapters.get(3).start);
+        assertEquals(book.chapters.get(3).title, roundTrip.chapters.get(3).title);
+    }
+
+    @Test public void parsesEpub2NcxNestedNavPointsAndFallsBackOnBrokenToc() throws Exception {
+        File file = dir.newFile();
+        try (ZipOutputStream zip = new ZipOutputStream(new FileOutputStream(file))) {
+            entry(zip, "META-INF/container.xml",
+                    "<container><rootfiles><rootfile full-path='content.opf'/></rootfiles></container>");
+            entry(zip, "content.opf", "<package><metadata><dc:title>文集</dc:title></metadata>"
+                    + "<manifest>"
+                    + "<item id='ncx' href='toc.ncx' media-type='application/x-dtbncx+xml'/>"
+                    + "<item id='c1' href='ch001.xhtml' media-type='application/xhtml+xml'/>"
+                    + "</manifest><spine toc='ncx'><itemref idref='c1'/></spine></package>");
+            entry(zip, "toc.ncx", "<ncx><navMap>"
+                    + "<navPoint id='p1' playOrder='1'>"
+                    + "<navLabel><text>1994</text></navLabel><content src='ch001.xhtml#part1'/>"
+                    + "<navPoint id='p2' playOrder='2'>"
+                    + "<navLabel><text>考察散记</text></navLabel><content src='ch001.xhtml#sec1'/>"
+                    + "</navPoint></navPoint></navMap></ncx>");
+            entry(zip, "ch001.xhtml", "<html><body>"
+                    + "<section id='part1'><h1>1994</h1><p>开年序曲。</p>"
+                    + "<section id='sec1'><h2>考察散记</h2><p>行程记录。</p></section>"
+                    + "</section></body></html>");
+        }
+        Book book = BookImporter.read(file, "nested-ncx.epub");
+        assertEquals(2, book.chapters.size());
+        assertEquals("1994", book.chapters.get(0).title);
+        assertEquals(0, book.chapters.get(0).start);
+        assertEquals("考察散记", book.chapters.get(1).title);
+        assertTrue(book.chapters.get(1).start > 0);
+        assertTrue(book.text.substring(book.chapters.get(1).start).startsWith("考察散记"));
+
+        File broken = dir.newFile();
+        try (ZipOutputStream zip = new ZipOutputStream(new FileOutputStream(broken))) {
+            entry(zip, "META-INF/container.xml",
+                    "<container><rootfiles><rootfile full-path='content.opf'/></rootfiles></container>");
+            entry(zip, "content.opf", "<package><manifest>"
+                    + "<item id='ncx' href='missing.ncx' media-type='application/x-dtbncx+xml'/>"
+                    + "<item id='a' href='a.xhtml' media-type='application/xhtml+xml'/>"
+                    + "<item id='b' href='b.xhtml' media-type='application/xhtml+xml'/>"
+                    + "</manifest><spine toc='ncx'><itemref idref='a'/><itemref idref='b'/></spine></package>");
+            entry(zip, "a.xhtml", "<html><body><h1>上篇</h1><p>内容一</p></body></html>");
+            entry(zip, "b.xhtml", "<html><body><h1>下篇</h1><p>内容二</p></body></html>");
+        }
+        Book fallback = BookImporter.read(broken, "broken-toc.epub");
+        assertEquals(2, fallback.chapters.size());
+        assertEquals("上篇", fallback.chapters.get(0).title);
+        assertEquals("下篇", fallback.chapters.get(1).title);
+    }
+
+    @Test public void singleFileEpubWithoutTocFallsBackToTextChapterDetection() throws Exception {
+        File file = dir.newFile();
+        try (ZipOutputStream zip = new ZipOutputStream(new FileOutputStream(file))) {
+            entry(zip, "META-INF/container.xml",
+                    "<container><rootfiles><rootfile full-path='book.opf'/></rootfiles></container>");
+            entry(zip, "book.opf", "<package><manifest>"
+                    + "<item id='p' href='single.xhtml' media-type='application/xhtml+xml'/>"
+                    + "</manifest><spine><itemref idref='p'/></spine></package>");
+            entry(zip, "single.xhtml", "<html><body>"
+                    + "<p>第一章 出发</p><p>天色渐明。</p>"
+                    + "<p>第二章 归途</p><p>暮色四合。</p>"
+                    + "</body></html>");
+        }
+        Book book = BookImporter.read(file, "single.epub");
+        assertEquals(2, book.chapters.size());
+        assertEquals("第一章 出发", book.chapters.get(0).title);
+        assertEquals("第二章 归途", book.chapters.get(1).title);
+        assertTrue(book.text.substring(book.chapters.get(1).start).startsWith("第二章 归途"));
+    }
+
+    @Test public void detectsClassicalChineseEnglishAndAvoidsProseFalsePositives() throws Exception {
+        Book lunyu = BookImporter.plain("l", "论语", "", "卷一　学而第一\n子曰。\n卷二　八佾第三\n孔子谓。");
+        assertEquals(2, lunyu.chapters.size());
+        assertEquals("卷一　学而第一", lunyu.chapters.get(0).title);
+        assertEquals("卷二　八佾第三", lunyu.chapters.get(1).title);
+
+        Book tiangong = BookImporter.plain("t", "天工开物", "", "上篇·乃粒\n稻宜。\n中篇·陶埏\n瓦。");
+        assertEquals(2, tiangong.chapters.size());
+        assertEquals("上篇·乃粒", tiangong.chapters.get(0).title);
+        assertEquals("中篇·陶埏", tiangong.chapters.get(1).title);
+
+        Book lectures = BookImporter.plain("k", "写作课", "", "第一讲 序\n正文一。\n第二讲 文\n正文二。");
+        assertEquals(2, lectures.chapters.size());
+        assertEquals("第一讲 序", lectures.chapters.get(0).title);
+        assertEquals("第二讲 文", lectures.chapters.get(1).title);
+
+        Book yantie = BookImporter.plain("y", "盐铁论", "", "本议第一\n正文一。\n力耕第二\n正文二。");
+        assertEquals(2, yantie.chapters.size());
+        assertEquals("本议第一", yantie.chapters.get(0).title);
+        assertEquals("力耕第二", yantie.chapters.get(1).title);
+
+        Book trad = BookImporter.plain("tr", "筆記", "", "第一節 晨\n文字。\n後記\n尾声。");
+        assertEquals(2, trad.chapters.size());
+        assertEquals("第一節 晨", trad.chapters.get(0).title);
+        assertEquals("後記", trad.chapters.get(1).title);
+
+        Book eng = BookImporter.plain("en", "Notes", "", "Chapter 1: Dawn\nHello.\nEpilogue\nBye.");
+        assertEquals(2, eng.chapters.size());
+        assertEquals("Chapter 1: Dawn", eng.chapters.get(0).title);
+        assertEquals("Epilogue", eng.chapters.get(1).title);
+
+        Book prose = BookImporter.plain("p", "随笔", "", "上卷写了三件事。\n他是天下第一\n普通一段话。");
+        assertEquals(1, prose.chapters.size());
+        assertEquals("随笔", prose.chapters.get(0).title);
+    }
 }
