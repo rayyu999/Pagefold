@@ -244,7 +244,8 @@ final class Library {
     private static boolean sameChapters(List<Book.Chapter> a, List<Book.Chapter> b) {
         if (a.size() != b.size()) return false;
         for (int i = 0; i < a.size(); i++) {
-            if (a.get(i).start != b.get(i).start || !a.get(i).title.equals(b.get(i).title)) return false;
+            if (a.get(i).start != b.get(i).start || a.get(i).level != b.get(i).level
+                    || !a.get(i).title.equals(b.get(i).title)) return false;
         }
         return true;
     }

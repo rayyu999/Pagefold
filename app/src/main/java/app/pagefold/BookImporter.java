@@ -18,7 +18,8 @@ final class BookImporter {
     static final int MIB = 1024 * 1024;
     private static final Pattern HEADING = Pattern.compile(
             "(?im)^[ \\t　]*("
-            + "第[〇零一二三四五六七八九十百千万两兩0-9０-９]+[章回节節卷部篇集讲講话話幕辑輯](?:$|[^。；，\\r\\n]{0,65}(?<![。；，]))"
+            + "第[〇零一二三四五六七八九十百千万两兩0-9０-９]+(?:部分|[章回节節卷部篇集讲講话話幕辑輯])"
+            + "(?:$|[ \\t　·•、.：:—–-][^。；\\r\\n]{0,64}(?<![。；，])|[^。；，\\r\\n]{0,65}(?<![。；，]))"
             + "|卷[〇零一二三四五六七八九十百千万两兩上中下0-9０-９]+(?:$|[ \\t　·•、.：:—–-][^。！？；，\\r\\n]{0,50})"
             + "|[上中下][卷篇部册冊](?:$|[ \\t　·•、.：:—–-][^。！？；，\\r\\n]{0,40})"
             + "|(?:chapter|part|book|section)\\h+(?:[0-9ivxlcdm]+|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve)(?:$|[:.\\h—–-][^\\r\\n]{0,60})"
@@ -108,6 +109,13 @@ final class BookImporter {
             if (chapters.get(i + 1).start - chapters.get(i).start < 200) tiny++;
         }
         return tiny >= 5;
+    }
+
+    static boolean isHeadingLine(String line) {
+        if (line == null) return false;
+        String s = line.trim();
+        if (s.isEmpty() || s.length() > 80) return false;
+        return HEADING.matcher(s).matches() || CLASSICAL_HEADING.matcher(s).matches();
     }
 
     static boolean needsChapterRepair(Book book) {
@@ -604,21 +612,24 @@ final class BookImporter {
 
         private static final class TocEntry {
             final String file, fragment, rawFragment, title;
-            TocEntry(String file, String fragment, String rawFragment, String title) {
+            final int level;
+            TocEntry(String file, String fragment, String rawFragment, String title, int level) {
                 this.file = file;
                 this.fragment = fragment;
                 this.rawFragment = rawFragment;
                 this.title = title;
+                this.level = Math.max(0, Math.min(3, level));
             }
         }
 
         private static final class AnchorCandidate {
-            final int offset, order;
+            final int offset, order, level;
             final String title;
-            AnchorCandidate(int offset, int order, String title) {
+            AnchorCandidate(int offset, int order, String title, int level) {
                 this.offset = offset;
                 this.order = order;
                 this.title = title;
+                this.level = level;
             }
         }
 
@@ -639,7 +650,7 @@ final class BookImporter {
             }
         }
 
-        private static TocEntry tocEntry(String tocFolder, String href, String label) {
+        private static TocEntry tocEntry(String tocFolder, String href, String label, int level) {
             if (href == null || label == null) return null;
             String cleanLabel = label.replaceAll("\\s+", " ").trim();
             if (cleanLabel.isEmpty()) return null;
@@ -649,7 +660,7 @@ final class BookImporter {
             String rawFrag = parts.length > 1 ? parts[1] : "";
             try {
                 String filePath = path(tocFolder, filePart);
-                return new TocEntry(filePath, decodeFragment(rawFrag), rawFrag, cleanLabel);
+                return new TocEntry(filePath, decodeFragment(rawFrag), rawFrag, cleanLabel, level);
             } catch (IOException | IllegalArgumentException ignored) {
                 return null;
             }
@@ -661,11 +672,20 @@ final class BookImporter {
             count[0]++;
         }
 
+        private static int navLinkLevel(Element link, Element nav) {
+            int lists = 0;
+            for (Element p = link.parent(); p != null && p != nav; p = p.parent()) {
+                String tag = localName(p);
+                if ("ol".equals(tag) || "ul".equals(tag)) lists++;
+            }
+            return Math.max(0, lists - 1);
+        }
+
         private Map<String, List<TocEntry>> readNav(Element nav, String navFolder) {
             Map<String, List<TocEntry>> map = new HashMap<>();
             int[] count = {0};
             for (Element link : nav.getElementsByTag("a")) {
-                addToc(map, tocEntry(navFolder, link.attr("href"), link.text()), count);
+                addToc(map, tocEntry(navFolder, link.attr("href"), link.text(), navLinkLevel(link, nav)), count);
                 if (count[0] >= Book.MAX_CHAPTERS) break;
             }
             return map;
@@ -739,7 +759,11 @@ final class BookImporter {
                                 src = child.attr("src");
                             }
                         }
-                        addToc(map, tocEntry(ncxFolder, src, label), count);
+                        int level = 0;
+                        for (Element p = el.parent(); p != null; p = p.parent()) {
+                            if ("navpoint".equals(localName(p))) level++;
+                        }
+                        addToc(map, tocEntry(ncxFolder, src, label, level), count);
                         if (count[0] >= Book.MAX_CHAPTERS) break;
                     }
                     ncxToc = map;
@@ -881,13 +905,13 @@ final class BookImporter {
                     int order = 0, aIdx = 0;
                     for (TocEntry entry : fileToc) {
                         if (entry.fragment.isEmpty()) {
-                            candidates.add(new AnchorCandidate(0, order++, entry.title));
+                            candidates.add(new AnchorCandidate(0, order++, entry.title, entry.level));
                         } else if (aIdx < anchored.size() && anchored.get(aIdx) == entry) {
                             int rawOff = anchorOffsets[aIdx++];
                             if (rawOff >= 0) {
                                 int off = Math.max(0, rawOff - leadTrim);
                                 while (off < prose.length() && Character.isWhitespace(prose.charAt(off))) off++;
-                                if (off < prose.length()) candidates.add(new AnchorCandidate(off, order++, entry.title));
+                                if (off < prose.length()) candidates.add(new AnchorCandidate(off, order++, entry.title, entry.level));
                             }
                         }
                     }
@@ -900,9 +924,10 @@ final class BookImporter {
                         }
                     }
                     if (deduped.isEmpty()) {
-                        String label = fileToc.get(0).title;
+                        TocEntry firstToc = fileToc.get(0);
+                        String label = firstToc.title;
                         if (label.isEmpty()) label = fallbackLabel.isEmpty() ? "第 " + (chapters.size() + 1) + " 节" : fallbackLabel;
-                        deduped.add(new AnchorCandidate(0, 0, label));
+                        deduped.add(new AnchorCandidate(0, 0, label, firstToc.level));
                     }
                     if (chapters.isEmpty() && deduped.get(0).offset > 0 && chapters.size() < Book.MAX_CHAPTERS) {
                         String label = !fallbackLabel.isEmpty() && !sameTitle(fallbackLabel, deduped.get(0).title)
@@ -914,7 +939,7 @@ final class BookImporter {
                         int abs = base + c.offset;
                         if (chapters.size() >= Book.MAX_CHAPTERS) break;
                         if (abs <= lastStart) continue;
-                        chapters.add(new Book.Chapter(c.title, abs));
+                        chapters.add(new Book.Chapter(c.title, abs, c.level));
                         lastStart = abs;
                     }
                 } else if (chapters.size() < Book.MAX_CHAPTERS && base > lastStart) {

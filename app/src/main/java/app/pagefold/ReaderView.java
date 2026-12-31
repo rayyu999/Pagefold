@@ -292,6 +292,15 @@ final class ReaderView extends FrameLayout implements PageView.Listener {
         } else {
             ListView list = new ListView(host);
             list.setDivider(null);
+            int[] levels = marks ? null : Book.displayLevels(book.chapters);
+            boolean hasHierarchy = false;
+            if (levels != null) {
+                for (int l : levels) {
+                    if (l > 0) { hasHierarchy = true; break; }
+                }
+            }
+            final boolean tiered = hasHierarchy;
+            final int subtleRule = (colors.line & 0x00FFFFFF) | 0x4D000000;
             list.setAdapter(new BaseAdapter() {
                 public int getCount() { return marks ? offsets.size() : book.chapters.size(); }
                 public Integer getItem(int i) { return marks ? offsets.get(i) : book.chapters.get(i).start; }
@@ -299,20 +308,49 @@ final class ReaderView extends FrameLayout implements PageView.Listener {
                 public View getView(int i, View recycled, ViewGroup parent) {
                     int offset = getItem(i);
                     boolean active = marks ? offset >= start && offset < end : chapter == i;
+                    int lvl = marks ? 0 : levels[i];
+                    boolean groupHead = !marks && tiered && lvl == 0
+                            && i + 1 < levels.length && levels[i + 1] > 0;
+                    boolean nextGroupHead = !marks && tiered && i + 1 < levels.length && levels[i + 1] == 0
+                            && i + 2 < levels.length && levels[i + 2] > 0;
+                    LinearLayout wrapper = column(host);
+                    if (groupHead && i > 0) {
+                        View sep = new View(host);
+                        sep.setBackgroundColor(colors.line);
+                        LinearLayout.LayoutParams sepLp = new LinearLayout.LayoutParams(MATCH, 1);
+                        sepLp.setMargins(dp(host, 20), dp(host, 6), dp(host, 16), 0);
+                        wrapper.addView(sep, sepLp);
+                    }
                     LinearLayout line = row(host);
                     View bar = new View(host);
                     bar.setBackgroundColor(active ? colors.accent : 0);
                     line.addView(bar, lp(host, 3, MATCH));
                     LinearLayout text = column(host);
-                    pad(text, 17, 14, 10, 14);
-                    String label = marks ? book.chapters.get(book.chapterAt(offset)).title : book.chapters.get(i).title;
-                    text.addView(label(host, label, 15, active ? colors.accent : colors.ink));
+                    int leftPad = marks ? 17 : (lvl == 0 ? 17 : (lvl == 1 ? 33 : 49));
+                    if (marks) {
+                        pad(text, 17, 14, 10, 14);
+                    } else {
+                        int topPad = groupHead ? (i > 0 ? 14 : 14) : (lvl >= 2 ? 10 : (lvl == 1 ? 12 : 13));
+                        int bottomPad = groupHead ? 10 : (lvl >= 2 ? 10 : (lvl == 1 ? 12 : 13));
+                        pad(text, leftPad, topPad, 16, bottomPad);
+                    }
+                    String labelText = marks ? book.chapters.get(book.chapterAt(offset)).title : book.chapters.get(i).title;
+                    int color = active ? colors.accent : (!marks && lvl >= 2 ? colors.muted : colors.ink);
+                    TextView item = label(host, labelText, 15, color);
+                    if (!marks) {
+                        if (lvl >= 2) item.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f);
+                        else if (tiered && lvl == 1) item.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14.5f);
+                        if (active || (tiered && lvl == 0)) item.setTypeface(BOLD);
+                    } else if (active) {
+                        item.setTypeface(BOLD);
+                    }
+                    text.addView(item);
                     if (marks) {
                         String excerpt = book.text.substring(offset, Math.min(offset + 80, book.length));
                         space(text, 5);
                         text.addView(label(host, excerpt.trim().replace('\n', ' '), 12, colors.muted));
                     }
-                    text.setMinimumHeight(dp(host, 50));
+                    text.setMinimumHeight(dp(host, marks ? 50 : (lvl >= 2 ? 42 : (lvl == 1 ? 46 : 48))));
                     action(text, active ? colors.bar : 0, 0, () -> {
                         dismiss();
                         if (tools) { tools = false; chrome(); }
@@ -325,7 +363,15 @@ final class ReaderView extends FrameLayout implements PageView.Listener {
                         reflectFold();
                         drawer(true);
                     }));
-                    return line;
+                    wrapper.addView(line);
+                    if (!marks && !nextGroupHead && i + 1 < levels.length) {
+                        View div = new View(host);
+                        div.setBackgroundColor(subtleRule);
+                        LinearLayout.LayoutParams divLp = new LinearLayout.LayoutParams(MATCH, 1);
+                        divLp.setMargins(dp(host, 3 + leftPad), 0, dp(host, 16), 0);
+                        wrapper.addView(div, divLp);
+                    }
+                    return wrapper;
                 }
             });
             if (!marks) list.setSelection(Math.max(0, chapter - 2));

@@ -37,6 +37,7 @@ final class PageView extends View {
     private ValueAnimator settling;
     private final Paint paperPaint = new Paint();
     private boolean ignoreGesture;
+    private final boolean cjkBook;
 
     void setPaper(Palette palette) { colors = palette; invalidate(); }
 
@@ -46,11 +47,48 @@ final class PageView extends View {
         this.listener = listener;
         anchor = Math.max(0, Math.min(book.length - 1, initial));
         blocks = book.blocks();
+        cjkBook = hasCjk(book.text);
         slop = ViewConfiguration.get(context).getScaledTouchSlop();
         setClickable(true);
         setFocusable(true);
         setOnClickListener(v -> listener.toggleTools());
         setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_YES);
+    }
+
+    private static boolean hasCjk(String text) {
+        int limit = Math.min(text.length(), 4000);
+        for (int i = 0; i < limit; i++) {
+            char c = text.charAt(i);
+            if (c >= 0x4E00 && c <= 0x9FFF) return true;
+        }
+        return false;
+    }
+
+    static boolean shouldIndentParagraph(CharSequence text, int start, int end) {
+        if (start >= end) return false;
+        char c = text.charAt(start);
+        if (c == ' ' || c == '\t' || c == '\u3000') return false;
+        if ("•·▪※★-—–*+".indexOf(c) >= 0) return false;
+        return !BookImporter.isHeadingLine(text.subSequence(start, end).toString());
+    }
+
+    private static final class ParagraphGapSpan implements LineHeightSpan {
+        private final int paraEnd;
+        private final int extraPx;
+
+        ParagraphGapSpan(int paraEnd, int extraPx) {
+            this.paraEnd = paraEnd;
+            this.extraPx = extraPx;
+        }
+
+        @Override
+        public void chooseHeight(CharSequence text, int start, int end, int spanstartv, int lineHeight,
+                                 Paint.FontMetricsInt fm) {
+            if (end >= paraEnd) {
+                fm.descent += extraPx;
+                fm.bottom += extraPx;
+            }
+        }
     }
 
     void format(int color, float sizePx, float lineSpacing, Typeface typeface) {
@@ -92,13 +130,15 @@ final class PageView extends View {
         layoutEnd = end - start;
         SpannableStringBuilder body = new SpannableStringBuilder(book.text, start, end);
         Book.Chapter chapter = book.chapters.get(book.chapterAt(start));
-        if (chapter.start == start && book.text.startsWith(chapter.title, start)) {
+        boolean hasChapterTitle = chapter.start == start && book.text.startsWith(chapter.title, start);
+        if (hasChapterTitle) {
             int stop = Math.min(chapter.title.length(), body.length());
             if (stop > 0) {
                 body.setSpan(new RelativeSizeSpan(1.22f), 0, stop, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
                 body.setSpan(new StyleSpan(Typeface.BOLD), 0, stop, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
             }
         }
+        applyParagraphTypography(body, start, hasChapterTitle);
         layout = StaticLayout.Builder.obtain(body, 0, body.length(), paint, getWidth())
                 .setIncludePad(false)
                 .setBreakStrategy(Layout.BREAK_STRATEGY_SIMPLE)
@@ -114,6 +154,36 @@ final class PageView extends View {
             while (line < layout.getLineCount() && layout.getLineBottom(line) - top <= getHeight()) line++;
             while (line < layout.getLineCount() && layout.getLineStart(line) < body.length()
                     && body.charAt(layout.getLineStart(line)) == '\n') line++;
+        }
+    }
+
+    private void applyParagraphTypography(SpannableStringBuilder body, int blockStart, boolean hasChapterTitle) {
+        int len = body.length();
+        float textSize = paint.getTextSize();
+        float mult = Math.max(1f, spacing);
+        int indentPx = cjkBook ? Math.round(paint.measureText("汉字")) : 0;
+        int bodyGapPx = Math.max(1, Math.round((textSize * (cjkBook ? 0.58f : 0.65f)) / mult));
+        int titleGapPx = Math.max(1, Math.round((textSize * 0.85f) / mult));
+        int pos = 0;
+        while (pos < len) {
+            int nl = pos;
+            while (nl < len && body.charAt(nl) != '\n') nl++;
+            int spanEnd = nl < len ? nl + 1 : len;
+            int firstNonWs = pos;
+            while (firstNonWs < nl && Character.isWhitespace(body.charAt(firstNonWs))) firstNonWs++;
+            if (firstNonWs < nl) {
+                boolean isTitle = hasChapterTitle && pos == 0;
+                boolean isTrueStart = pos > 0 || blockStart == 0 || book.text.charAt(blockStart - 1) == '\n';
+                boolean nextIsBlank = nl < len && (nl + 1 >= len || body.charAt(nl + 1) == '\n');
+                if (indentPx > 0 && isTrueStart && !isTitle && shouldIndentParagraph(body, pos, nl)) {
+                    body.setSpan(new LeadingMarginSpan.Standard(indentPx, 0), pos, spanEnd, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+                }
+                if (nl < len && !nextIsBlank) {
+                    body.setSpan(new ParagraphGapSpan(spanEnd, isTitle ? titleGapPx : bodyGapPx),
+                            pos, spanEnd, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+                }
+            }
+            pos = spanEnd;
         }
     }
 

@@ -2,9 +2,9 @@
 
 折角是 Android 8.0 及以上版本的离线电子书阅读器。应用内置六篇样书，支持导入 TXT 和文字型 EPUB，也可以在线搜书，下载后离线阅读。
 
-[下载 0.1.1-beta.9 APK](https://github.com/rayyu999/Pagefold/releases/download/v0.1.1-beta.9/Pagefold-0.1.1-beta.9.apk) · [SHA-256 校验文件](https://github.com/rayyu999/Pagefold/releases/download/v0.1.1-beta.9/Pagefold-0.1.1-beta.9.apk.sha256) · [发布说明](https://github.com/rayyu999/Pagefold/releases/tag/v0.1.1-beta.9) · [验证记录](docs/verification.md)
+[下载 0.1.1-beta.10 APK](https://github.com/rayyu999/Pagefold/releases/download/v0.1.1-beta.10/Pagefold-0.1.1-beta.10.apk) · [SHA-256 校验文件](https://github.com/rayyu999/Pagefold/releases/download/v0.1.1-beta.10/Pagefold-0.1.1-beta.10.apk.sha256) · [发布说明](https://github.com/rayyu999/Pagefold/releases/tag/v0.1.1-beta.10) · [验证记录](docs/verification.md)
 
-**预发布版，仅在 Android 15 模拟器上验证。** 已安装 0.1.1-beta.1 至 beta.8 的读者可直接覆盖升级。请保留原应用及其数据。如果已安装 0.1.0 调试版，请先保留原始书籍，记下阅读位置和折角，再卸载调试版。预发布版使用独立的发布签名，无法覆盖调试版。卸载会清除本机书架、阅读进度和折角。
+**预发布版，仅在 Android 15 模拟器上验证。** 已安装 0.1.1-beta.1 至 beta.9 的读者可直接覆盖升级。请保留原应用及其数据。如果已安装 0.1.0 调试版，请先保留原始书籍，记下阅读位置和折角，再卸载调试版。预发布版使用独立的发布签名，无法覆盖调试版。卸载会清除本机书架、阅读进度和折角。
 
 ## 在手机上试读
 

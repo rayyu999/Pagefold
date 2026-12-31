@@ -3,11 +3,31 @@ package app.pagefold;
 import java.io.*;
 import java.nio.charset.StandardCharsets;
 import java.util.*;
+import java.util.regex.Pattern;
 
 final class Book {
     static final int MAX_CHAPTERS = 16000;
     static final int MAX_CHARS = 8 * 1024 * 1024;
-    private static final int VERSION = 1;
+    private static final int VERSION = 2;
+    private static final Pattern PART_LEVEL = Pattern.compile(
+            "(?i)^(?:第[〇零一二三四五六七八九十百千万两兩0-9０-９]+(?:部分|部|卷|篇|册|冊|编|編|辑|輯)"
+            + "|卷[〇零一二三四五六七八九十百千万两兩上中下0-9０-９]+"
+            + "|[上中下][卷篇部册冊]"
+            + "|(?:part|book|volume)\\h+(?:[0-9ivxlcdm]+|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve))"
+            + "(?:$|[ \\t　·•、.：:—–-].*)");
+    private static final Pattern CHAPTER_LEVEL = Pattern.compile(
+            "(?i)^(?:第[〇零一二三四五六七八九十百千万两兩0-9０-９]+[章回讲講话話幕]"
+            + "|chapter\\h+(?:[0-9ivxlcdm]+|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve))"
+            + "(?:$|[ \\t　·•、.：:—–-].*)");
+    private static final Pattern SECTION_LEVEL = Pattern.compile(
+            "(?i)^(?:第[〇零一二三四五六七八九十百千万两兩0-9０-９]+[节節]"
+            + "|section\\h+(?:[0-9ivxlcdm]+|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve))"
+            + "(?:$|[ \\t　·•、.：:—–-].*)");
+    private static final Pattern FRONT_BACK_LEVEL = Pattern.compile(
+            "(?i)^(?:(?:自|总|總|译者|譯者|作者|推荐|推薦|再版|新版|修订版|修訂版|中文版|原版|英文版|代|小|前|千禧版)?序(?:言|章)?"
+            + "|前言|引言|导言|導言|导读|導讀|导论|導論|绪论|緒論|楔子|引子|致谢|致謝|尾声|尾聲|结语|結語|结束语|結束語|后记|後記|终章|終章|跋|附录|附錄|番外|开篇|目錄|目录"
+            + "|prologue|epilogue|preface|foreword|introduction|acknowledg(?:e)?ments|appendix)"
+            + "(?:$|[ \\t　·•、.：:—–-].*)");
     final String id, title, author, text;
     final List<Chapter> chapters;
     final int length;
@@ -16,10 +36,16 @@ final class Book {
     static final class Chapter {
         final String title;
         final int start;
+        final int level;
 
         Chapter(String title, int start) {
+            this(title, start, 0);
+        }
+
+        Chapter(String title, int start, int level) {
             this.title = shortLabel(title);
             this.start = start;
+            this.level = Math.max(0, Math.min(3, level));
         }
     }
 
@@ -52,6 +78,53 @@ final class Book {
     private static String shortLabel(String s) {
         String label = s.replace('\n', ' ').replace('\r', ' ').trim();
         return label.length() > 160 ? label.substring(0, 159) + "…" : label;
+    }
+
+    static int[] displayLevels(List<Chapter> chapters) {
+        if (chapters == null || chapters.isEmpty()) return new int[0];
+        int n = chapters.size();
+        int[] result = new int[n];
+        int minExplicit = Integer.MAX_VALUE, maxExplicit = 0;
+        for (Chapter ch : chapters) {
+            if (ch.level < minExplicit) minExplicit = ch.level;
+            if (ch.level > maxExplicit) maxExplicit = ch.level;
+        }
+        if (maxExplicit > 0) {
+            for (int i = 0; i < n; i++) {
+                result[i] = Math.min(2, Math.max(0, chapters.get(i).level - minExplicit));
+            }
+            return result;
+        }
+        boolean hasPart = false, hasChapter = false, hasSection = false;
+        for (Chapter ch : chapters) {
+            String t = ch.title.trim();
+            if (PART_LEVEL.matcher(t).matches()) hasPart = true;
+            else if (CHAPTER_LEVEL.matcher(t).matches()) hasChapter = true;
+            else if (SECTION_LEVEL.matcher(t).matches()) hasSection = true;
+        }
+        if (hasPart && hasChapter) {
+            boolean inChapter = false;
+            for (int i = 0; i < n; i++) {
+                String t = chapters.get(i).title.trim();
+                if (PART_LEVEL.matcher(t).matches() || FRONT_BACK_LEVEL.matcher(t).matches()) {
+                    result[i] = 0;
+                    inChapter = false;
+                } else if (CHAPTER_LEVEL.matcher(t).matches()) {
+                    result[i] = 1;
+                    inChapter = true;
+                } else if (SECTION_LEVEL.matcher(t).matches()) {
+                    result[i] = 2;
+                } else {
+                    result[i] = inChapter ? 2 : 0;
+                }
+            }
+        } else if (hasChapter && hasSection) {
+            for (int i = 0; i < n; i++) {
+                String t = chapters.get(i).title.trim();
+                result[i] = SECTION_LEVEL.matcher(t).matches() ? 1 : 0;
+            }
+        }
+        return result;
     }
 
     int chapterAt(int offset) {
@@ -97,6 +170,7 @@ final class Book {
         for (Chapter chapter : chapters) {
             out.writeUTF(chapter.title);
             out.writeInt(chapter.start);
+            out.writeByte(chapter.level);
         }
         Writer writer = new OutputStreamWriter(out, StandardCharsets.UTF_8);
         writer.write(text);
@@ -105,7 +179,8 @@ final class Book {
 
     static Book read(String id, InputStream input, boolean full) throws IOException {
         DataInputStream in = new DataInputStream(new BufferedInputStream(input));
-        if (in.readInt() != VERSION) throw new IOException("书籍保存格式不兼容");
+        int version = in.readInt();
+        if (version != 1 && version != VERSION) throw new IOException("书籍保存格式不兼容");
         String title = in.readUTF(), author = in.readUTF();
         int length = in.readInt();
         if (length < 1 || length > MAX_CHARS) throw new IOException("书籍长度异常");
@@ -115,7 +190,10 @@ final class Book {
         List<Chapter> chapters = new ArrayList<>(count);
         int last = -1;
         for (int i = 0; i < count; i++) {
-            Chapter chapter = new Chapter(in.readUTF(), in.readInt());
+            String chTitle = in.readUTF();
+            int chStart = in.readInt();
+            int chLevel = version >= 2 ? in.readByte() : 0;
+            Chapter chapter = new Chapter(chTitle, chStart, chLevel);
             if (chapter.start <= last || chapter.start >= length || i == 0 && chapter.start != 0) {
                 throw new IOException("章节位置异常");
             }

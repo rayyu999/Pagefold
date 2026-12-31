@@ -361,7 +361,9 @@ public class BookImporterTest {
         assertEquals(2, book.chapters.size());
         assertEquals("1994", book.chapters.get(0).title);
         assertEquals(0, book.chapters.get(0).start);
+        assertEquals(0, book.chapters.get(0).level);
         assertEquals("考察散记", book.chapters.get(1).title);
+        assertEquals(1, book.chapters.get(1).level);
         assertTrue(book.chapters.get(1).start > 0);
         assertTrue(book.text.substring(book.chapters.get(1).start).startsWith("考察散记"));
 
@@ -581,5 +583,52 @@ public class BookImporterTest {
         assertEquals(1, java.util.Collections.frequency(titles, "第2章 专业投资者的劣势"));
         int ch1Start = chapters.get(titles.indexOf("第1章 成为选股者")).start;
         assertTrue(text.substring(ch1Start).contains("选股根本没有什么祖传秘诀"));
+    }
+
+    @Test public void preservesEpub3NavNestingLevelsAndMatchesCommaChapterTitles() throws Exception {
+        File file = dir.newFile();
+        try (ZipOutputStream zip = new ZipOutputStream(new FileOutputStream(file))) {
+            entry(zip, "META-INF/container.xml",
+                    "<container><rootfiles><rootfile full-path='OEBPS/content.opf'/></rootfiles></container>");
+            entry(zip, "OEBPS/content.opf", "<package><metadata xmlns:dc='urn:dc'><dc:title>投资笔记</dc:title></metadata>"
+                    + "<manifest>"
+                    + "<item id='nav' properties='nav' href='nav.xhtml' media-type='application/xhtml+xml'/>"
+                    + "<item id='body' href='book.xhtml' media-type='application/xhtml+xml'/>"
+                    + "</manifest><spine><itemref idref='body'/></spine></package>");
+            entry(zip, "OEBPS/nav.xhtml", "<html xmlns:epub='http://www.idpf.org/2007/ops'><body>"
+                    + "<nav epub:type='toc'><ol>"
+                    + "<li><a href='book.xhtml#p1'>第一部分 准备</a>"
+                    + "<ol><li><a href='book.xhtml#c1'>第1章 选股</a>"
+                    + "<ol><li><a href='book.xhtml#s1'>1.1 观察生活</a></li></ol>"
+                    + "</li></ol></li>"
+                    + "</ol></nav></body></html>");
+            entry(zip, "OEBPS/book.xhtml", "<html><body>"
+                    + "<h1 id='p1'>第一部分 准备</h1><p>开篇。</p>"
+                    + "<h2 id='c1'>第1章 选股</h2><p>正文一。</p>"
+                    + "<h3 id='s1'>1.1 观察生活</h3><p>正文二。</p>"
+                    + "</body></html>");
+        }
+        Book epub = BookImporter.read(file, "nested-nav.epub");
+        assertEquals(3, epub.chapters.size());
+        assertEquals(0, epub.chapters.get(0).level);
+        assertEquals(1, epub.chapters.get(1).level);
+        assertEquals(2, epub.chapters.get(2).level);
+
+        String txt = "第9章 我避而不买的股票\n远离热门股。\n\n"
+                + "第10章 收益，收益，还是收益\n盈利决定长期股价。\n"
+                + "第一章讲到，股市短期像投票机\n"
+                + "第10章 收益，收益，还是收益。\n\n"
+                + "第11章 下单之前沉思两分钟\n先讲清逻辑。";
+        Book book = BookImporter.plain("lynch", "彼得·林奇的成功投资", "", txt);
+        assertEquals(3, book.chapters.size());
+        assertEquals("第9章 我避而不买的股票", book.chapters.get(0).title);
+        assertEquals("第10章 收益，收益，还是收益", book.chapters.get(1).title);
+        assertEquals("第11章 下单之前沉思两分钟", book.chapters.get(2).title);
+
+        assertTrue(PageView.shouldIndentParagraph("正文段落开头。", 0, 7));
+        assertTrue(PageView.shouldIndentParagraph("“慢慢走，”他说。", 0, 9));
+        assertFalse(PageView.shouldIndentParagraph("　　已经缩进的段落。", 0, 10));
+        assertFalse(PageView.shouldIndentParagraph("· 列表项", 0, 5));
+        assertFalse(PageView.shouldIndentParagraph("第10章 收益，收益，还是收益", 0, 14));
     }
 }
