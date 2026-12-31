@@ -79,7 +79,7 @@ final class ReaderView extends FrameLayout implements PageView.Listener {
         buildTools();
         float px = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, fontSize, getResources().getDisplayMetrics());
         page.format(colors.ink, px, new float[]{1.6f, 1.75f, 1.95f}[spacing],
-                font == 0 ? SERIF : Typeface.SANS_SERIF);
+                font == 0 ? serif(host) : Typeface.SANS_SERIF);
         page.setPaper(colors);
         chrome();
     }
@@ -213,6 +213,34 @@ final class ReaderView extends FrameLayout implements PageView.Listener {
 
     @Override public void boundary(boolean atEnd) { toast(host, atEnd ? "已读完" : "已经是第一页"); }
     @Override public void toggleTools() { tools = !tools; chrome(); }
+    @Override public Bitmap loadImage(Book.Image image, int reqWidth, int reqHeight) {
+        return library.inlineImage(book.id, image.name, reqWidth, reqHeight);
+    }
+    @Override public void openImage(Book.Image image) {
+        Bitmap bmp = library.fullInlineImage(book.id, image.name);
+        if (bmp == null) bmp = library.inlineImage(book.id, image.name, 1600, 1600);
+        if (bmp == null) { toast(host, "无法加载插图"); return; }
+        FrameLayout viewer = new FrameLayout(host);
+        viewer.setBackgroundColor(0xEE11100E);
+        ZoomImageView zoom = new ZoomImageView(host, bmp, this::dismiss);
+        viewer.addView(zoom, new LayoutParams(MATCH, MATCH));
+        ImageView close = button(host, R.drawable.g_close, "关闭插图", 0xFFF4EEE0, this::dismiss);
+        LayoutParams closeLp = new LayoutParams(dp(host, 48), dp(host, 48), Gravity.TOP | Gravity.END);
+        closeLp.topMargin = dp(host, 12);
+        closeLp.setMarginEnd(dp(host, 12));
+        viewer.addView(close, closeLp);
+        TextView hint = text(host, "双指缩放 · 双击放大 · 轻点关闭", 12, 0xBBF4EEE0);
+        hint.setGravity(Gravity.CENTER);
+        LayoutParams hintLp = new LayoutParams(MATCH, dp(host, 44), Gravity.BOTTOM);
+        hintLp.bottomMargin = dp(host, 12);
+        viewer.addView(hint, hintLp);
+        dismiss();
+        for (int i = 0; i < getChildCount(); i++) {
+            getChildAt(i).setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
+        }
+        modal = viewer;
+        addView(modal, new LayoutParams(MATCH, MATCH));
+    }
 
     private void chrome() {
         top.setVisibility(tools ? VISIBLE : GONE);
@@ -434,6 +462,97 @@ final class ReaderView extends FrameLayout implements PageView.Listener {
             paint.setColor(0x22000000);
             paint.setStrokeWidth(dp(host, 2));
             canvas.drawLine(0, 0, n, n, paint);
+        }
+    }
+
+    private static final class ZoomImageView extends View {
+        private final Bitmap bitmap;
+        private final Runnable onClose;
+        private final Paint bmpPaint = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG);
+        private final Paint cardPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final ScaleGestureDetector scaler;
+        private final GestureDetector gestures;
+        private float scale = 1f, panX = 0f, panY = 0f;
+
+        ZoomImageView(MainActivity host, Bitmap bitmap, Runnable onClose) {
+            super(host);
+            this.bitmap = bitmap;
+            this.onClose = onClose;
+            cardPaint.setColor(0xFFFAF7F0);
+            scaler = new ScaleGestureDetector(host, new ScaleGestureDetector.SimpleOnScaleGestureListener() {
+                @Override public boolean onScale(ScaleGestureDetector d) {
+                    scale = Math.max(1f, Math.min(4f, scale * d.getScaleFactor()));
+                    clampPan();
+                    invalidate();
+                    return true;
+                }
+            });
+            gestures = new GestureDetector(host, new GestureDetector.SimpleOnGestureListener() {
+                @Override public boolean onDown(MotionEvent e) { return true; }
+                @Override public boolean onSingleTapConfirmed(MotionEvent e) {
+                    if (scale <= 1.05f) onClose.run();
+                    return true;
+                }
+                @Override public boolean onDoubleTap(MotionEvent e) {
+                    scale = scale > 1.5f ? 1f : 2.4f;
+                    if (scale == 1f) { panX = 0f; panY = 0f; }
+                    clampPan();
+                    invalidate();
+                    return true;
+                }
+                @Override public boolean onScroll(MotionEvent e1, MotionEvent e2, float dx, float dy) {
+                    if (scale > 1.02f) {
+                        panX -= dx;
+                        panY -= dy;
+                        clampPan();
+                        invalidate();
+                        return true;
+                    }
+                    return false;
+                }
+            });
+        }
+
+        private float baseWidth() {
+            int pad = dp(getContext(), 20);
+            float availW = Math.max(1, getWidth() - pad * 2);
+            float availH = Math.max(1, getHeight() - dp(getContext(), 140));
+            float fit = Math.min(availW / bitmap.getWidth(), availH / bitmap.getHeight());
+            return bitmap.getWidth() * fit;
+        }
+
+        private float baseHeight() {
+            int pad = dp(getContext(), 20);
+            float availW = Math.max(1, getWidth() - pad * 2);
+            float availH = Math.max(1, getHeight() - dp(getContext(), 140));
+            float fit = Math.min(availW / bitmap.getWidth(), availH / bitmap.getHeight());
+            return bitmap.getHeight() * fit;
+        }
+
+        private void clampPan() {
+            float maxX = Math.max(0f, (baseWidth() * scale - getWidth()) * 0.5f + dp(getContext(), 24));
+            float maxY = Math.max(0f, (baseHeight() * scale - getHeight()) * 0.5f + dp(getContext(), 48));
+            if (scale <= 1.01f) { panX = 0f; panY = 0f; return; }
+            panX = Math.max(-maxX, Math.min(maxX, panX));
+            panY = Math.max(-maxY, Math.min(maxY, panY));
+        }
+
+        @Override protected void onDraw(Canvas canvas) {
+            if (getWidth() <= 0 || getHeight() <= 0) return;
+            float drawW = baseWidth() * scale;
+            float drawH = baseHeight() * scale;
+            float left = (getWidth() - drawW) * 0.5f + panX;
+            float top = (getHeight() - drawH) * 0.5f + panY;
+            RectF dst = new RectF(left, top, left + drawW, top + drawH);
+            float r = dp(getContext(), 6);
+            canvas.drawRoundRect(dst, r, r, cardPaint);
+            canvas.drawBitmap(bitmap, null, dst, bmpPaint);
+        }
+
+        @Override public boolean onTouchEvent(MotionEvent event) {
+            scaler.onTouchEvent(event);
+            gestures.onTouchEvent(event);
+            return true;
         }
     }
 }

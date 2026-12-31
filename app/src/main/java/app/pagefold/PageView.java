@@ -18,6 +18,8 @@ final class PageView extends View {
         void pageChanged(int anchor, int start, int end);
         void toggleTools();
         void boundary(boolean atEnd);
+        Bitmap loadImage(Book.Image image, int reqWidth, int reqHeight);
+        void openImage(Book.Image image);
     }
 
     private final Book book;
@@ -36,6 +38,8 @@ final class PageView extends View {
     private float fraction;
     private ValueAnimator settling;
     private final Paint paperPaint = new Paint();
+    private final Paint imagePaint = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG);
+    private final Paint framePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private boolean ignoreGesture;
     private final boolean cjkBook;
 
@@ -67,9 +71,67 @@ final class PageView extends View {
     static boolean shouldIndentParagraph(CharSequence text, int start, int end) {
         if (start >= end) return false;
         char c = text.charAt(start);
-        if (c == ' ' || c == '\t' || c == '\u3000') return false;
+        if (c == Book.IMAGE_MARK || c == ' ' || c == '\t' || c == '\u3000') return false;
         if ("•·▪※★-—–*+".indexOf(c) >= 0) return false;
         return !BookImporter.isHeadingLine(text.subSequence(start, end).toString());
+    }
+
+    private final class InlineImageSpan extends ReplacementSpan {
+        private final Book.Image image;
+        private final int pageWidth, drawW, drawH, padV;
+
+        InlineImageSpan(Book.Image image, int pageWidth, int drawW, int drawH, int padV) {
+            this.image = image;
+            this.pageWidth = pageWidth;
+            this.drawW = drawW;
+            this.drawH = drawH;
+            this.padV = padV;
+        }
+
+        @Override
+        public int getSize(Paint paint, CharSequence text, int start, int end, Paint.FontMetricsInt fm) {
+            if (fm != null) {
+                int targetH = drawH + padV * 2;
+                boolean multiplied = end < text.length();
+                int rawH = multiplied ? Math.max(1, Math.round(targetH / Math.max(1f, spacing))) : targetH;
+                fm.ascent = -rawH;
+                fm.top = -rawH;
+                fm.descent = 0;
+                fm.bottom = 0;
+            }
+            return pageWidth;
+        }
+
+        @Override
+        public void draw(Canvas canvas, CharSequence text, int start, int end, float x,
+                         int top, int y, int bottom, Paint paint) {
+            float left = x + (pageWidth - drawW) * 0.5f;
+            float imgTop = top + Math.max(0f, (bottom - top - drawH) * 0.5f);
+            RectF dst = new RectF(left, imgTop, left + drawW, imgTop + drawH);
+            float radius = Ui.dp(getContext(), 6);
+            if (colors.dark) {
+                framePaint.setStyle(Paint.Style.FILL);
+                framePaint.setColor(0xFFF6F2E8);
+                canvas.drawRoundRect(dst, radius, radius, framePaint);
+            }
+            Bitmap bmp = listener.loadImage(image, drawW, drawH);
+            if (bmp != null) {
+                canvas.save();
+                Path clip = new Path();
+                clip.addRoundRect(dst, radius, radius, Path.Direction.CW);
+                canvas.clipPath(clip);
+                canvas.drawBitmap(bmp, null, dst, imagePaint);
+                canvas.restore();
+            } else {
+                framePaint.setStyle(Paint.Style.FILL);
+                framePaint.setColor(colors.bar);
+                canvas.drawRoundRect(dst, radius, radius, framePaint);
+            }
+            framePaint.setStyle(Paint.Style.STROKE);
+            framePaint.setStrokeWidth(Math.max(1f, getResources().getDisplayMetrics().density * 0.75f));
+            framePaint.setColor(colors.line);
+            canvas.drawRoundRect(dst, radius, radius, framePaint);
+        }
     }
 
     private static final class ParagraphGapSpan implements LineHeightSpan {
@@ -139,6 +201,7 @@ final class PageView extends View {
             }
         }
         applyParagraphTypography(body, start, hasChapterTitle);
+        applyInlineImages(body, start, end);
         layout = StaticLayout.Builder.obtain(body, 0, body.length(), paint, getWidth())
                 .setIncludePad(false)
                 .setBreakStrategy(Layout.BREAK_STRATEGY_SIMPLE)
@@ -175,16 +238,53 @@ final class PageView extends View {
                 boolean isTitle = hasChapterTitle && pos == 0;
                 boolean isTrueStart = pos > 0 || blockStart == 0 || book.text.charAt(blockStart - 1) == '\n';
                 boolean nextIsBlank = nl < len && (nl + 1 >= len || body.charAt(nl + 1) == '\n');
-                if (indentPx > 0 && isTrueStart && !isTitle && shouldIndentParagraph(body, pos, nl)) {
+                boolean isImageLine = body.charAt(firstNonWs) == Book.IMAGE_MARK;
+                if (indentPx > 0 && isTrueStart && !isTitle && !isImageLine && shouldIndentParagraph(body, pos, nl)) {
                     body.setSpan(new LeadingMarginSpan.Standard(indentPx, 0), pos, spanEnd, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
                 }
-                if (nl < len && !nextIsBlank) {
+                if (nl < len && !nextIsBlank && !isImageLine) {
                     body.setSpan(new ParagraphGapSpan(spanEnd, isTitle ? titleGapPx : bodyGapPx),
                             pos, spanEnd, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
                 }
             }
             pos = spanEnd;
         }
+    }
+
+    private void applyInlineImages(SpannableStringBuilder body, int blockStart, int blockEnd) {
+        if (book.images.isEmpty()) return;
+        int maxW = Math.max(1, getWidth());
+        int maxH = Math.max(1, Math.round(getHeight() * 0.62f));
+        float density = getResources().getDisplayMetrics().density;
+        int padV = Ui.dp(getContext(), 8);
+        for (Book.Image img : book.images) {
+            if (img.offset < blockStart || img.offset >= blockEnd) continue;
+            int rel = img.offset - blockStart;
+            if (rel < 0 || rel >= body.length() || body.charAt(rel) != Book.IMAGE_MARK) continue;
+            float desiredW = Math.min(maxW, Math.max(img.width, img.width * Math.min(2f, density * 0.75f)));
+            float scale = Math.min(desiredW / img.width, (float) maxH / img.height);
+            int drawW = Math.max(1, Math.round(img.width * scale));
+            int drawH = Math.max(1, Math.round(img.height * scale));
+            body.setSpan(new InlineImageSpan(img, maxW, drawW, drawH, padV),
+                    rel, rel + 1, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        }
+    }
+
+    private Book.Image hitImage(float touchX, float touchY) {
+        if (layout == null || book.images.isEmpty()) return null;
+        int pStart = pageStart(), pEnd = pageEnd();
+        int top = layout.getLineTop(lines.get(page));
+        int blockStart = blocks[block];
+        for (Book.Image img : book.images) {
+            if (img.offset < pStart || img.offset >= pEnd) continue;
+            int rel = img.offset - blockStart;
+            if (rel < 0 || rel >= layoutEnd) continue;
+            int line = layout.getLineForOffset(rel);
+            float lineTop = layout.getLineTop(line) - top;
+            float lineBottom = layout.getLineBottom(line) - top;
+            if (touchY >= lineTop && touchY <= lineBottom) return img;
+        }
+        return null;
     }
 
     private int pageStart() { return blocks[block] + layout.getLineStart(lines.get(page)); }
@@ -195,7 +295,7 @@ final class PageView extends View {
 
     private void update() {
         int start = pageStart(), end = pageEnd();
-        setContentDescription(book.text.substring(start, end).trim());
+        setContentDescription(book.text.substring(start, end).replace(String.valueOf(Book.IMAGE_MARK), "插图").trim());
         listener.pageChanged(anchor, start, end);
         invalidate();
     }
@@ -330,7 +430,9 @@ final class PageView extends View {
                 if (preview != null) settle(fraction >= .30f);
                 else if (Math.abs(dx) >= .30f * getWidth() && Math.abs(dx) > Math.abs(dy)) turn(dx < 0);
                 else if (Math.abs(dx) < slop && Math.abs(dy) < slop) {
-                    if (x < getWidth() * 0.30f) turn(false);
+                    Book.Image tapped = hitImage(x, y);
+                    if (tapped != null) listener.openImage(tapped);
+                    else if (x < getWidth() * 0.30f) turn(false);
                     else if (x > getWidth() * 0.70f) turn(true);
                     else performClick();
                 }

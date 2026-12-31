@@ -383,11 +383,94 @@ final class BookImporter {
                 && data[8] == 'W' && data[9] == 'E' && data[10] == 'B' && data[11] == 'P';
     }
 
+    static String imageExtension(byte[] data) {
+        if (data == null || data.length < 12) return ".bin";
+        int b0 = data[0] & 0xFF, b1 = data[1] & 0xFF;
+        if (b0 == 0xFF && b1 == 0xD8) return ".jpg";
+        if (b0 == 0x89 && b1 == 'P') return ".png";
+        if (b0 == 'G' && b1 == 'I') return ".gif";
+        if (b0 == 'R' && b1 == 'I') return ".webp";
+        return ".bin";
+    }
+
+    static int[] imageSize(byte[] data) {
+        if (!looksLikeImage(data)) return null;
+        int b0 = data[0] & 0xFF, b1 = data[1] & 0xFF;
+        if (b0 == 0x89 && b1 == 'P' && data.length >= 24) {
+            int w = ((data[16] & 0xFF) << 24) | ((data[17] & 0xFF) << 16)
+                    | ((data[18] & 0xFF) << 8) | (data[19] & 0xFF);
+            int h = ((data[20] & 0xFF) << 24) | ((data[21] & 0xFF) << 16)
+                    | ((data[22] & 0xFF) << 8) | (data[23] & 0xFF);
+            return w > 0 && h > 0 ? new int[]{w, h} : null;
+        }
+        if (b0 == 'G' && b1 == 'I' && data.length >= 10) {
+            int w = (data[6] & 0xFF) | ((data[7] & 0xFF) << 8);
+            int h = (data[8] & 0xFF) | ((data[9] & 0xFF) << 8);
+            return w > 0 && h > 0 ? new int[]{w, h} : null;
+        }
+        if (b0 == 0xFF && b1 == 0xD8) {
+            int i = 2;
+            while (i + 3 < data.length) {
+                while (i < data.length && (data[i] & 0xFF) != 0xFF) i++;
+                while (i < data.length && (data[i] & 0xFF) == 0xFF) i++;
+                if (i >= data.length) break;
+                int marker = data[i++] & 0xFF;
+                if (marker == 0xD8 || marker == 0xD9 || marker == 0x01 || (marker >= 0xD0 && marker <= 0xD7)) continue;
+                if (i + 1 >= data.length) break;
+                int segLen = ((data[i] & 0xFF) << 8) | (data[i + 1] & 0xFF);
+                if (segLen < 2 || i + segLen > data.length) break;
+                boolean sof = (marker >= 0xC0 && marker <= 0xC3) || (marker >= 0xC5 && marker <= 0xC7)
+                        || (marker >= 0xC9 && marker <= 0xCB) || (marker >= 0xCD && marker <= 0xCF);
+                if (sof && segLen >= 7) {
+                    int h = ((data[i + 3] & 0xFF) << 8) | (data[i + 4] & 0xFF);
+                    int w = ((data[i + 5] & 0xFF) << 8) | (data[i + 6] & 0xFF);
+                    return w > 0 && h > 0 ? new int[]{w, h} : null;
+                }
+                i += segLen;
+            }
+            return null;
+        }
+        if (b0 == 'R' && b1 == 'I' && data.length >= 30) {
+            String chunk = new String(data, 12, 4, StandardCharsets.US_ASCII);
+            if ("VP8 ".equals(chunk)) {
+                int w = ((data[26] & 0xFF) | ((data[27] & 0xFF) << 8)) & 0x3FFF;
+                int h = ((data[28] & 0xFF) | ((data[29] & 0xFF) << 8)) & 0x3FFF;
+                return w > 0 && h > 0 ? new int[]{w, h} : null;
+            }
+            if ("VP8L".equals(chunk) && data.length >= 25) {
+                int bits = (data[21] & 0xFF) | ((data[22] & 0xFF) << 8)
+                        | ((data[23] & 0xFF) << 16) | ((data[24] & 0xFF) << 24);
+                int w = (bits & 0x3FFF) + 1;
+                int h = ((bits >> 14) & 0x3FFF) + 1;
+                return w > 0 && h > 0 ? new int[]{w, h} : null;
+            }
+            if ("VP8X".equals(chunk)) {
+                int w = 1 + ((data[24] & 0xFF) | ((data[25] & 0xFF) << 8) | ((data[26] & 0xFF) << 16));
+                int h = 1 + ((data[27] & 0xFF) | ((data[28] & 0xFF) << 8) | ((data[29] & 0xFF) << 16));
+                return w > 0 && h > 0 ? new int[]{w, h} : null;
+            }
+        }
+        return null;
+    }
+
     private static final class Archive {
         final ZipFile zip;
         int remaining = 24 * MIB;
+        int imageBudget = 32 * MIB;
 
         Archive(ZipFile zip) { this.zip = zip; }
+
+        private static final class ExtractedImage {
+            final String name;
+            final int width, height;
+            final byte[] bytes;
+            ExtractedImage(String name, int width, int height, byte[] bytes) {
+                this.name = name;
+                this.width = width;
+                this.height = height;
+                this.bytes = bytes;
+            }
+        }
 
         private Document document(String path, boolean xml) throws IOException {
             ZipEntry entry = zip.getEntry(path);
@@ -826,6 +909,8 @@ final class BookImporter {
             }
             boolean hasRichToc = countEntries(toc) >= 2;
             List<Book.Chapter> chapters = new ArrayList<>();
+            List<Book.Image> bookImages = new ArrayList<>();
+            Map<String, ExtractedImage> extractedByPath = new HashMap<>();
             StringBuilder text = new StringBuilder();
             int refs = 0, lastStart = -1;
             for (Element ref : entries(opf, "spine", "itemref")) {
@@ -838,6 +923,63 @@ final class BookImporter {
                 String filePath = path(folder, item.attr("href"));
                 Document page = document(filePath, false);
                 Element body = page.body();
+                String xhtmlFolder = filePath.substring(0, filePath.lastIndexOf('/') + 1);
+                String itemIdLower = item.attr("id").toLowerCase(Locale.ROOT);
+                String itemHrefLower = item.attr("href").toLowerCase(Locale.ROOT);
+                boolean isCoverPage = refs == 1 && body.text().trim().isEmpty()
+                        && (itemIdLower.contains("cover") || itemIdLower.contains("titlepage")
+                        || itemHrefLower.contains("cover") || itemHrefLower.contains("titlepage"));
+                List<ExtractedImage> pageImages = new ArrayList<>();
+                String imgSentinel = null;
+                if (!isCoverPage) {
+                    for (Element media : body.select("img,svg")) {
+                        if (media.parent() == null) continue;
+                        if (bookImages.size() + pageImages.size() >= Book.MAX_IMAGES) break;
+                        String tag = localName(media);
+                        String src = "", alt = "";
+                        if ("img".equals(tag)) {
+                            src = media.attr("src").trim();
+                            alt = media.attr("alt");
+                        } else if ("svg".equals(tag)) {
+                            for (Element child : media.getAllElements()) {
+                                if ("image".equals(localName(child))) {
+                                    src = child.attr("xlink:href").trim();
+                                    if (src.isEmpty()) src = child.attr("href").trim();
+                                    if (!src.isEmpty()) break;
+                                }
+                            }
+                        }
+                        if (src.isEmpty() || isSiteLogo(src, alt)) continue;
+                        String imgZipPath;
+                        try {
+                            imgZipPath = path(xhtmlFolder, src);
+                        } catch (IOException | IllegalArgumentException ignored) {
+                            continue;
+                        }
+                        if (isSiteLogo(imgZipPath, alt)) continue;
+                        ExtractedImage ex = extractedByPath.get(imgZipPath);
+                        if (ex == null && imageBudget > 0) {
+                            byte[] imgBytes = readBounded(imgZipPath, Math.min(4 * MIB, imageBudget));
+                            int[] dim = imageSize(imgBytes);
+                            if (dim != null && dim[0] >= 32 && dim[1] >= 32 && dim[0] <= 8192 && dim[1] <= 8192) {
+                                imageBudget -= imgBytes.length;
+                                String imgName = "img-" + extractedByPath.size() + imageExtension(imgBytes);
+                                ex = new ExtractedImage(imgName, dim[0], dim[1], imgBytes);
+                                extractedByPath.put(imgZipPath, ex);
+                            }
+                        }
+                        if (ex != null) {
+                            if (imgSentinel == null) {
+                                String bodyText = body.wholeText();
+                                imgSentinel = "\uE000IMG";
+                                while (bodyText.contains(imgSentinel)) imgSentinel += "X";
+                            }
+                            media.before("\n" + imgSentinel + pageImages.size() + "\uE002\n");
+                            media.remove();
+                            pageImages.add(ex);
+                        }
+                    }
+                }
                 body.select("script,style,svg,iframe,noscript,object,template,[hidden]").remove();
                 String headingLabel = pickHeading(body, title);
                 String pageTitle = page.title().replaceAll("\\s+", " ").trim();
@@ -868,20 +1010,45 @@ final class BookImporter {
                         .replaceAll(" *[\\r\\n][\\r\\n ]*", "\n");
                 int[] anchorOffsets = new int[anchored.size()];
                 Arrays.fill(anchorOffsets, -1);
+                int[] pageImgOffsets = new int[pageImages.size()];
+                Arrays.fill(pageImgOffsets, -1);
                 String unstripped = raw;
-                if (sentinel != null) {
+                if (sentinel != null || imgSentinel != null) {
                     StringBuilder clean = new StringBuilder(raw.length());
-                    int pos = 0, slen = sentinel.length();
+                    int pos = 0;
+                    int slen = sentinel == null ? 0 : sentinel.length();
+                    int ilen = imgSentinel == null ? 0 : imgSentinel.length();
                     while (pos < raw.length()) {
-                        int hit = raw.indexOf(sentinel, pos);
-                        if (hit < 0) { clean.append(raw, pos, raw.length()); break; }
+                        int aHit = sentinel == null ? -1 : raw.indexOf(sentinel, pos);
+                        int iHit = imgSentinel == null ? -1 : raw.indexOf(imgSentinel, pos);
+                        int hit;
+                        boolean isImg;
+                        if (aHit < 0 && iHit < 0) {
+                            clean.append(raw, pos, raw.length());
+                            break;
+                        } else if (aHit < 0 || (iHit >= 0 && iHit < aHit)) {
+                            hit = iHit;
+                            isImg = true;
+                        } else {
+                            hit = aHit;
+                            isImg = false;
+                        }
                         clean.append(raw, pos, hit);
-                        int endMark = raw.indexOf('\uE001', hit + slen);
-                        if (endMark > hit + slen) {
+                        char endChar = isImg ? '\uE002' : '\uE001';
+                        int mlen = isImg ? ilen : slen;
+                        int endMark = raw.indexOf(endChar, hit + mlen);
+                        if (endMark > hit + mlen) {
                             try {
-                                int idx = Integer.parseInt(raw.substring(hit + slen, endMark));
-                                if (idx >= 0 && idx < anchorOffsets.length && anchorOffsets[idx] < 0) {
-                                    anchorOffsets[idx] = clean.length();
+                                int idx = Integer.parseInt(raw.substring(hit + mlen, endMark));
+                                if (isImg) {
+                                    if (idx >= 0 && idx < pageImgOffsets.length && pageImgOffsets[idx] < 0) {
+                                        pageImgOffsets[idx] = clean.length();
+                                        clean.append(Book.IMAGE_MARK);
+                                    }
+                                } else {
+                                    if (idx >= 0 && idx < anchorOffsets.length && anchorOffsets[idx] < 0) {
+                                        anchorOffsets[idx] = clean.length();
+                                    }
                                 }
                                 pos = endMark + 1;
                                 continue;
@@ -900,6 +1067,14 @@ final class BookImporter {
                 if (text.length() + prose.length() + 2 > Book.MAX_CHARS) throw new IOException("EPUB 文字过多");
                 if (text.length() != 0) text.append("\n\n");
                 int base = text.length();
+                for (int j = 0; j < pageImages.size() && bookImages.size() < Book.MAX_IMAGES; j++) {
+                    if (pageImgOffsets[j] < 0) continue;
+                    int rel = pageImgOffsets[j] - leadTrim;
+                    if (rel >= 0 && rel < prose.length() && prose.charAt(rel) == Book.IMAGE_MARK) {
+                        ExtractedImage ex = pageImages.get(j);
+                        bookImages.add(new Book.Image(ex.name, base + rel, ex.width, ex.height, ex.bytes));
+                    }
+                }
                 if (fileToc != null && !fileToc.isEmpty()) {
                     List<AnchorCandidate> candidates = new ArrayList<>();
                     int order = 0, aIdx = 0;
@@ -981,7 +1156,7 @@ final class BookImporter {
                 if (repaired != null) chapters = repaired;
             }
             byte[] cover = extractCover(opf, folder, manifestItems, manifest);
-            return new Book(id, title, author, fullText, chapters, cover);
+            return new Book(id, title, author, fullText, chapters, bookImages, cover);
         }
     }
 }

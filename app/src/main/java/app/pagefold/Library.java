@@ -15,10 +15,12 @@ import java.util.*;
 final class Library {
     static final String SAMPLES_INSTALLED = "samples.installed";
     private static final int MAX_COVER_EDGE = 640;
+    private static final int MAX_INLINE_EDGE = 1600;
     private static final int MAX_SOURCE_EDGE = 8192;
     private final Context context;
     private final File folder;
     private final LruCache<String, Bitmap> covers;
+    private final LruCache<String, Bitmap> inlineImages;
     final SharedPreferences prefs;
 
     Library(Context context) {
@@ -26,6 +28,11 @@ final class Library {
         folder = context.getDir("books", Context.MODE_PRIVATE);
         prefs = context.getSharedPreferences("pagefold", Context.MODE_PRIVATE);
         covers = new LruCache<String, Bitmap>(16 * 1024 * 1024) {
+            @Override protected int sizeOf(String key, Bitmap value) {
+                return value.getAllocationByteCount();
+            }
+        };
+        inlineImages = new LruCache<String, Bitmap>(24 * 1024 * 1024) {
             @Override protected int sizeOf(String key, Bitmap value) {
                 return value.getAllocationByteCount();
             }
@@ -76,6 +83,16 @@ final class Library {
             File file = new File(folder, id + suffix);
             if (file.exists() && !file.delete()) throw new IOException("无法删除书籍文件");
         }
+        File media = new File(folder, id + ".media");
+        if (media.exists()) {
+            File[] children = media.listFiles();
+            if (children != null) {
+                for (File child : children) {
+                    if (child.isFile() && !child.delete()) throw new IOException("无法删除书籍插图");
+                }
+            }
+            if (!media.delete()) throw new IOException("无法删除书籍插图目录");
+        }
     }
 
     static List<String> keysToRemove(String id, Map<String, ?> entries) {
@@ -99,6 +116,7 @@ final class Library {
         coverFile(id).delete();
         deleteBookFiles(folder, id);
         covers.remove(id);
+        inlineImages.evictAll();
         SharedPreferences.Editor editor = prefs.edit();
         for (String key : keysToRemove(id, prefs.getAll())) editor.remove(key);
         if (Book.isSample(id)) editor.putBoolean(SAMPLES_INSTALLED, true);
@@ -111,6 +129,111 @@ final class Library {
 
     private AtomicFile coverFile(String id) {
         return new AtomicFile(new File(folder, id + ".cover"));
+    }
+
+    private File mediaDir(String id) {
+        return new File(folder, id + ".media");
+    }
+
+    private void storeImages(String id, List<Book.Image> images) {
+        if (images == null || images.isEmpty() || Book.isSample(id)) return;
+        File dir = mediaDir(id);
+        if (!dir.isDirectory() && !dir.mkdirs()) return;
+        Set<String> written = new HashSet<>();
+        for (Book.Image img : images) {
+            if (img.bytes == null || img.bytes.length == 0 || !written.add(img.name)) continue;
+            if (!img.name.matches("[A-Za-z0-9._-]+")) continue;
+            File dest = new File(dir, img.name);
+            Bitmap decoded = null, prepared = null;
+            try {
+                BitmapFactory.Options bounds = new BitmapFactory.Options();
+                bounds.inJustDecodeBounds = true;
+                BitmapFactory.decodeByteArray(img.bytes, 0, img.bytes.length, bounds);
+                int w = bounds.outWidth, h = bounds.outHeight;
+                if (w <= 0 || h <= 0 || w > MAX_SOURCE_EDGE || h > MAX_SOURCE_EDGE) continue;
+                if (w <= MAX_INLINE_EDGE && h <= MAX_INLINE_EDGE && img.bytes.length <= 512 * 1024) {
+                    AtomicFile target = new AtomicFile(dest);
+                    FileOutputStream out = target.startWrite();
+                    try {
+                        out.write(img.bytes);
+                        target.finishWrite(out);
+                    } catch (IOException | RuntimeException e) {
+                        target.failWrite(out);
+                    }
+                    continue;
+                }
+                int sample = 1;
+                while (w / (sample * 2) >= MAX_INLINE_EDGE || h / (sample * 2) >= MAX_INLINE_EDGE) sample *= 2;
+                BitmapFactory.Options opts = new BitmapFactory.Options();
+                opts.inSampleSize = sample;
+                decoded = BitmapFactory.decodeByteArray(img.bytes, 0, img.bytes.length, opts);
+                if (decoded == null) continue;
+                float scale = Math.min(1f, Math.min(
+                        (float) MAX_INLINE_EDGE / decoded.getWidth(),
+                        (float) MAX_INLINE_EDGE / decoded.getHeight()));
+                int tw = Math.max(1, Math.round(decoded.getWidth() * scale));
+                int th = Math.max(1, Math.round(decoded.getHeight() * scale));
+                boolean isPng = img.name.endsWith(".png");
+                prepared = Bitmap.createBitmap(tw, th, Bitmap.Config.ARGB_8888);
+                Canvas canvas = new Canvas(prepared);
+                if (!isPng) canvas.drawColor(0xFFFFFFFF);
+                canvas.drawBitmap(decoded, null, new Rect(0, 0, tw, th),
+                        new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG));
+                AtomicFile target = new AtomicFile(dest);
+                FileOutputStream out = target.startWrite();
+                try {
+                    boolean ok = isPng
+                            ? prepared.compress(Bitmap.CompressFormat.PNG, 100, out)
+                            : prepared.compress(Bitmap.CompressFormat.JPEG, 88, out);
+                    if (!ok) throw new IOException("插图编码失败");
+                    target.finishWrite(out);
+                } catch (IOException | RuntimeException e) {
+                    target.failWrite(out);
+                }
+            } catch (IOException | RuntimeException | OutOfMemoryError ignored) {
+            } finally {
+                if (prepared != null) prepared.recycle();
+                if (decoded != null) decoded.recycle();
+            }
+        }
+    }
+
+    Bitmap inlineImage(String bookId, String imageName, int reqWidth, int reqHeight) {
+        if (bookId == null || imageName == null || !imageName.matches("[A-Za-z0-9._-]+")) return null;
+        String key = bookId + "/" + imageName;
+        Bitmap cached = inlineImages.get(key);
+        if (cached != null && !cached.isRecycled()) return cached;
+        File file = new File(mediaDir(bookId), imageName);
+        if (!file.isFile()) return null;
+        try {
+            BitmapFactory.Options bounds = new BitmapFactory.Options();
+            bounds.inJustDecodeBounds = true;
+            BitmapFactory.decodeFile(file.getAbsolutePath(), bounds);
+            int w = bounds.outWidth, h = bounds.outHeight;
+            if (w <= 0 || h <= 0) return null;
+            int targetW = Math.max(256, reqWidth);
+            int targetH = Math.max(256, reqHeight);
+            int sample = 1;
+            while (w / (sample * 2) >= targetW && h / (sample * 2) >= targetH) sample *= 2;
+            BitmapFactory.Options opts = new BitmapFactory.Options();
+            opts.inSampleSize = sample;
+            Bitmap bmp = BitmapFactory.decodeFile(file.getAbsolutePath(), opts);
+            if (bmp != null) inlineImages.put(key, bmp);
+            return bmp;
+        } catch (RuntimeException | OutOfMemoryError ignored) {
+            return null;
+        }
+    }
+
+    Bitmap fullInlineImage(String bookId, String imageName) {
+        if (bookId == null || imageName == null || !imageName.matches("[A-Za-z0-9._-]+")) return null;
+        File file = new File(mediaDir(bookId), imageName);
+        if (!file.isFile()) return null;
+        try {
+            return BitmapFactory.decodeFile(file.getAbsolutePath());
+        } catch (RuntimeException | OutOfMemoryError ignored) {
+            return null;
+        }
     }
 
     private void storeCover(String id, byte[] raw) {
@@ -186,7 +309,7 @@ final class Library {
         if (BookImporter.needsChapterRepair(book)) {
             List<Book.Chapter> repaired = BookImporter.repairChapters(book.text, book.title, book.chapters);
             if (repaired != null) {
-                Book upgraded = new Book(book.id, book.title, book.author, book.text, repaired);
+                Book upgraded = new Book(book.id, book.title, book.author, book.text, repaired, book.images, null);
                 try { store(upgraded); } catch (IOException ignored) { }
                 return upgraded;
             }
@@ -260,9 +383,11 @@ final class Library {
                 if (book.cover != null && !coverFile(book.id).getBaseFile().exists()) {
                     storeCover(book.id, book.cover);
                 }
-                if (!BookImporter.hasDegenerateChapters(book.chapters, book.title)
-                        && !sameChapters(existing.chapters, book.chapters)) {
+                boolean upgradeImages = existing.images.isEmpty() && !book.images.isEmpty();
+                if (upgradeImages || (!BookImporter.hasDegenerateChapters(book.chapters, book.title)
+                        && !sameChapters(existing.chapters, book.chapters))) {
                     store(book);
+                    if (!book.images.isEmpty()) storeImages(book.id, book.images);
                     return book;
                 }
                 return open(book.id);
@@ -270,6 +395,7 @@ final class Library {
         }
         store(book);
         if (book.cover != null) storeCover(book.id, book.cover);
+        if (!book.images.isEmpty()) storeImages(book.id, book.images);
         return book;
     }
 

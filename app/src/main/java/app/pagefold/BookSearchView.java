@@ -459,7 +459,7 @@ final class BookSearchView extends LinearLayout {
         TextView title = text(host, name, 17, colors.ink);
         title.setMaxLines(3);
         title.setEllipsize(TextUtils.TruncateAt.END);
-        title.setTypeface(SERIF, Typeface.BOLD);
+        title.setTypeface(serif(host), Typeface.BOLD);
         info.addView(title);
         if (!author.isEmpty()) {
             space(info, 5);

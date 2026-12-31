@@ -630,5 +630,83 @@ public class BookImporterTest {
         assertFalse(PageView.shouldIndentParagraph("　　已经缩进的段落。", 0, 10));
         assertFalse(PageView.shouldIndentParagraph("· 列表项", 0, 5));
         assertFalse(PageView.shouldIndentParagraph("第10章 收益，收益，还是收益", 0, 14));
+        assertFalse(PageView.shouldIndentParagraph(String.valueOf(Book.IMAGE_MARK), 0, 1));
+    }
+
+    private static byte[] pngWithSize(int w, int h) {
+        return new byte[]{
+                (byte) 0x89, 'P', 'N', 'G', 0x0D, 0x0A, 0x1A, 0x0A,
+                0, 0, 0, 13, 'I', 'H', 'D', 'R',
+                (byte) (w >> 24), (byte) (w >> 16), (byte) (w >> 8), (byte) w,
+                (byte) (h >> 24), (byte) (h >> 16), (byte) (h >> 8), (byte) h,
+                8, 2, 0, 0, 0
+        };
+    }
+
+    private static byte[] jpegWithSize(int w, int h) {
+        return new byte[]{
+                (byte) 0xFF, (byte) 0xD8,
+                (byte) 0xFF, (byte) 0xC0, 0x00, 0x11, 0x08,
+                (byte) (h >> 8), (byte) h, (byte) (w >> 8), (byte) w,
+                0x03, 0x01, 0x11, 0x00, 0x02, 0x11, 0x01, 0x03, 0x11, 0x01,
+                (byte) 0xFF, (byte) 0xD9
+        };
+    }
+
+    @Test public void extractsInlineEpubImagesWithDimensionsAndPersistsInV3Format() throws Exception {
+        byte[] chartPng = pngWithSize(320, 180);
+        byte[] photoJpg = jpegWithSize(640, 400);
+        byte[] tinyIcon = pngWithSize(16, 16);
+        File file = dir.newFile();
+        try (ZipOutputStream zip = new ZipOutputStream(new FileOutputStream(file))) {
+            entry(zip, "META-INF/container.xml",
+                    "<container><rootfiles><rootfile full-path='OEBPS/content.opf'/></rootfiles></container>");
+            entry(zip, "OEBPS/content.opf", "<package><metadata xmlns:dc='urn:dc'><dc:title>图表实测</dc:title></metadata>"
+                    + "<manifest>"
+                    + "<item id='c1' href='text/ch1.xhtml' media-type='application/xhtml+xml'/>"
+                    + "<item id='i1' href='images/chart.png' media-type='image/png'/>"
+                    + "<item id='i2' href='images/photo.jpg' media-type='image/jpeg'/>"
+                    + "<item id='i3' href='images/dot.png' media-type='image/png'/>"
+                    + "</manifest><spine><itemref idref='c1'/></spine></package>");
+            entry(zip, "OEBPS/text/ch1.xhtml", "<html><body>"
+                    + "<h1>第6章 收益曲线</h1>"
+                    + "<p>先看下面这张图：</p>"
+                    + "<p><img src='../images/dot.png'/><img src='../images/chart.png'/></p>"
+                    + "<p>图6-1 长期收益走势</p>"
+                    + "<svg xmlns:xlink='http://www.w3.org/1999/xlink'><image xlink:href='../images/photo.jpg'/></svg>"
+                    + "<p>图6-2 周期对比</p>"
+                    + "</body></html>");
+            entryBytes(zip, "OEBPS/images/chart.png", chartPng);
+            entryBytes(zip, "OEBPS/images/photo.jpg", photoJpg);
+            entryBytes(zip, "OEBPS/images/dot.png", tinyIcon);
+        }
+        Book book = BookImporter.read(file, "charts.epub");
+        assertEquals(2, book.images.size());
+        Book.Image first = book.images.get(0);
+        Book.Image second = book.images.get(1);
+        assertEquals(320, first.width);
+        assertEquals(180, first.height);
+        assertEquals(Book.IMAGE_MARK, book.text.charAt(first.offset));
+        assertTrue(first.name.endsWith(".png"));
+        assertArrayEquals(chartPng, first.bytes);
+
+        assertEquals(640, second.width);
+        assertEquals(400, second.height);
+        assertEquals(Book.IMAGE_MARK, book.text.charAt(second.offset));
+        assertTrue(second.name.endsWith(".jpg"));
+        assertArrayEquals(photoJpg, second.bytes);
+        assertTrue(first.offset < book.text.indexOf("图6-1 长期收益走势"));
+        assertTrue(book.text.indexOf("图6-1 长期收益走势") < second.offset);
+        assertTrue(second.offset < book.text.indexOf("图6-2 周期对比"));
+
+        ByteArrayOutputStream buf = new ByteArrayOutputStream();
+        book.write(buf);
+        Book copy = Book.read(book.id, new ByteArrayInputStream(buf.toByteArray()), true);
+        assertEquals(2, copy.images.size());
+        assertEquals(first.name, copy.images.get(0).name);
+        assertEquals(first.offset, copy.images.get(0).offset);
+        assertEquals(320, copy.images.get(0).width);
+        assertEquals(180, copy.images.get(0).height);
+        assertEquals(second.offset, copy.images.get(1).offset);
     }
 }

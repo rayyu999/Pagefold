@@ -1,5 +1,6 @@
 package app.pagefold;
 
+import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
 import android.view.*;
 import android.widget.*;
@@ -31,8 +32,9 @@ final class ReadingOptions extends LinearLayout {
         value.setGravity(Gravity.CENTER);
         size.addView(value, lp(host, 52, 48));
         size.addView(step(1), lp(host, 48, 44));
-        choices(setting(this, "行距"), new String[]{"紧凑", "标准", "宽松"}, spacing, i -> spacing = i);
-        choices(setting(this, "字体"), new String[]{"宋体", "黑体"}, font, i -> font = i);
+        choices(setting(this, "行距"), new String[]{"紧凑", "标准", "宽松"}, spacing, i -> spacing = i, null);
+        choices(setting(this, "字体"), new String[]{"宋体", "黑体"}, font, i -> font = i,
+                new Typeface[]{serif(host), Typeface.SANS_SERIF});
         LinearLayout themes = setting(this, "纸张");
         String[] names = {"纸", "苔", "夜"};
         for (int i = 0; i < 3; i++) {
@@ -67,13 +69,14 @@ final class ReadingOptions extends LinearLayout {
         return button;
     }
 
-    private void choices(LinearLayout parent, String[] names, int selected, IntConsumer update) {
+    private void choices(LinearLayout parent, String[] names, int selected, IntConsumer update, Typeface[] faces) {
         LinearLayout group = row(host);
         group.setBackground(shape(host, colors.bar, 12));
         pad(group, 3, 3, 3, 3);
         for (int i = 0; i < names.length; i++) {
             int choice = i;
             TextView option = text(host, names[i], 13, selected == i ? colors.ink : colors.muted);
+            if (faces != null && i < faces.length && faces[i] != null) option.setTypeface(faces[i]);
             option.setGravity(Gravity.CENTER);
             option.setSelected(selected == i);
             action(option, selected == i ? colors.paper : 0, 9, () -> { update.accept(choice); changeStyle(); });

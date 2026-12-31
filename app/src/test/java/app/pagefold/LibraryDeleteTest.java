@@ -51,7 +51,13 @@ public class LibraryDeleteTest {
         File otherCover = new File(folder, "otherbook123.cover");
         File sample = new File(folder, "sample-01.pf");
         File sampleTwo = new File(folder, "sample-02.pf");
-        for (File file : new File[]{target, bak, fresh, cover, coverBak, coverFresh, other, otherCover, sample, sampleTwo}) {
+        File media = new File(folder, HASH_ID + ".media");
+        File mediaImg = new File(media, "img-0.png");
+        File otherMedia = new File(folder, "otherbook123.media");
+        File otherImg = new File(otherMedia, "img-0.jpg");
+        assertTrue(media.mkdirs());
+        assertTrue(otherMedia.mkdirs());
+        for (File file : new File[]{target, bak, fresh, cover, coverBak, coverFresh, other, otherCover, sample, sampleTwo, mediaImg, otherImg}) {
             assertTrue(file.createNewFile());
         }
 
@@ -62,8 +68,11 @@ public class LibraryDeleteTest {
         assertFalse(cover.exists());
         assertFalse(coverBak.exists());
         assertFalse(coverFresh.exists());
+        assertFalse(mediaImg.exists());
+        assertFalse(media.exists());
         assertTrue(other.exists());
         assertTrue(otherCover.exists());
+        assertTrue(otherImg.exists());
         assertTrue(sample.exists());
         assertTrue(sampleTwo.exists());
 

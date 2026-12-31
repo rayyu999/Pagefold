@@ -14,6 +14,22 @@ final class Ui {
     static final int MATCH = ViewGroup.LayoutParams.MATCH_PARENT, WRAP = ViewGroup.LayoutParams.WRAP_CONTENT;
     static final Typeface SERIF = Typeface.create("serif", Typeface.NORMAL);
     static final Typeface BOLD = Typeface.create("sans-serif-medium", Typeface.NORMAL);
+    private static volatile Typeface bundledSerif;
+
+    static Typeface serif(Context c) {
+        Typeface cached = bundledSerif;
+        if (cached != null) return cached;
+        if (c != null) {
+            try {
+                cached = Typeface.createFromAsset(c.getAssets(), "fonts/NotoSerifSC-Subset.otf");
+                if (cached != null) {
+                    bundledSerif = cached;
+                    return cached;
+                }
+            } catch (RuntimeException ignored) { }
+        }
+        return SERIF;
+    }
 
     static int dp(Context c, float value) {
         return Math.round(value * c.getResources().getDisplayMetrics().density);
@@ -68,7 +84,7 @@ final class Ui {
 
     static TextView title(Context c, String label, int size, int color) {
         TextView title = text(c, label, size, color);
-        title.setTypeface(SERIF, Typeface.BOLD);
+        title.setTypeface(serif(c), Typeface.BOLD);
         title.setSingleLine();
         title.setEllipsize(TextUtils.TruncateAt.END);
         return title;
