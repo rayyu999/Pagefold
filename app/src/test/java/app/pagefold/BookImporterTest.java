@@ -545,4 +545,41 @@ public class BookImporterTest {
         assertEquals("价值投资的起点", relabeled.get(0).title);
         assertEquals("如何看懂财报", relabeled.get(1).title);
     }
+
+    @Test public void headingRegexNeverCrossesNewlinesAndSkipsInterleavedInlineToc() throws Exception {
+        String text = "目录\n"
+                + "推荐序 阅读林奇28年\n"
+                + "致谢\n"
+                + "译者序\n"
+                + "引言 爱尔兰之行的启示\n"
+                + "一些让我心烦意乱的小事\n"
+                + "10月股市暴跌的教训\n"
+                + "第1章 成为选股者\n"
+                + "随机漫步理论反思\n"
+                + "第2章 专业投资者的劣势\n\n"
+                + "推荐序 阅读林奇28年\n"
+                + "能为这本投资经典再版作序，是我莫大的荣幸，这也是很多人读过的第一本价值投资启蒙书。\n\n"
+                + "译者序\n"
+                + "本书出版后不久，作者接到一个来自奥马哈的电话，巴菲特想引用书中的一句话。\n\n"
+                + "第1章 成为选股者\n"
+                + "选股根本没有什么祖传秘诀，业余投资者在日常生活中就能发现许多优秀公司。\n\n"
+                + "第2章 专业投资者的劣势\n"
+                + "机构投资者受到诸多条条框框的限制，反而不如个人投资者灵活自由。";
+        java.util.List<Book.Chapter> chapters = BookImporter.detectChapters(text, "彼得·林奇的成功投资");
+        for (Book.Chapter ch : chapters) {
+            assertFalse("heading must not cross newline: " + ch.title, ch.title.contains("\n"));
+            assertFalse("heading must not merge next line: " + ch.title,
+                    ch.title.contains("致谢") && ch.title.contains("推荐序"));
+        }
+        java.util.List<String> titles = new java.util.ArrayList<>();
+        for (Book.Chapter ch : chapters) titles.add(ch.title);
+        assertTrue(titles.contains("推荐序 阅读林奇28年"));
+        assertTrue(titles.contains("译者序"));
+        assertTrue(titles.contains("第1章 成为选股者"));
+        assertTrue(titles.contains("第2章 专业投资者的劣势"));
+        assertEquals(1, java.util.Collections.frequency(titles, "第1章 成为选股者"));
+        assertEquals(1, java.util.Collections.frequency(titles, "第2章 专业投资者的劣势"));
+        int ch1Start = chapters.get(titles.indexOf("第1章 成为选股者")).start;
+        assertTrue(text.substring(ch1Start).contains("选股根本没有什么祖传秘诀"));
+    }
 }

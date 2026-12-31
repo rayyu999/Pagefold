@@ -183,7 +183,7 @@ final class Library {
         try (InputStream in = bookFile(id).openRead()) {
             book = Book.read(id, in, true);
         }
-        if (book.chapters.size() == 1 || BookImporter.hasDegenerateChapters(book.chapters, book.title)) {
+        if (BookImporter.needsChapterRepair(book)) {
             List<Book.Chapter> repaired = BookImporter.repairChapters(book.text, book.title, book.chapters);
             if (repaired != null) {
                 Book upgraded = new Book(book.id, book.title, book.author, book.text, repaired);
@@ -241,22 +241,30 @@ final class Library {
         }
     }
 
+    private static boolean sameChapters(List<Book.Chapter> a, List<Book.Chapter> b) {
+        if (a.size() != b.size()) return false;
+        for (int i = 0; i < a.size(); i++) {
+            if (a.get(i).start != b.get(i).start || !a.get(i).title.equals(b.get(i).title)) return false;
+        }
+        return true;
+    }
+
     private Book add(Book book) throws IOException {
         if (bookFile(book.id).getBaseFile().exists()) {
             try {
-                Book existing = open(book.id);
+                Book existing;
+                try (InputStream in = bookFile(book.id).openRead()) {
+                    existing = Book.read(book.id, in, true);
+                }
                 if (book.cover != null && !coverFile(book.id).getBaseFile().exists()) {
                     storeCover(book.id, book.cover);
                 }
-                boolean replaceChapters = existing.text.equals(book.text)
-                        && !BookImporter.hasDegenerateChapters(book.chapters, book.title)
-                        && (BookImporter.hasDegenerateChapters(existing.chapters, existing.title)
-                            || (existing.chapters.size() == 1 && book.chapters.size() > 1));
-                if (replaceChapters) {
+                if (!BookImporter.hasDegenerateChapters(book.chapters, book.title)
+                        && !sameChapters(existing.chapters, book.chapters)) {
                     store(book);
                     return book;
                 }
-                return existing;
+                return open(book.id);
             } catch (IOException ignored) { /* Repair damaged copy. */ }
         }
         store(book);

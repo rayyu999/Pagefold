@@ -18,15 +18,15 @@ final class BookImporter {
     static final int MIB = 1024 * 1024;
     private static final Pattern HEADING = Pattern.compile(
             "(?im)^[ \\t　]*("
-            + "第[〇零一二三四五六七八九十百千万两兩0-9０-９]+[章回节節卷部篇集讲講话話幕辑輯](?:$|[^。；，]{0,65}(?<![。；，]))"
-            + "|卷[〇零一二三四五六七八九十百千万两兩上中下0-9０-９]+(?:$|[ \\t　·•、.：:—–-][^。！？；，]{0,50})"
-            + "|[上中下][卷篇部册冊](?:$|[ \\t　·•、.：:—–-][^。！？；，]{0,40})"
-            + "|(?:chapter|part|book|section)\\h+(?:[0-9ivxlcdm]+|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve)(?:$|[:.\\h—–-].{0,60})"
+            + "第[〇零一二三四五六七八九十百千万两兩0-9０-９]+[章回节節卷部篇集讲講话話幕辑輯](?:$|[^。；，\\r\\n]{0,65}(?<![。；，]))"
+            + "|卷[〇零一二三四五六七八九十百千万两兩上中下0-9０-９]+(?:$|[ \\t　·•、.：:—–-][^。！？；，\\r\\n]{0,50})"
+            + "|[上中下][卷篇部册冊](?:$|[ \\t　·•、.：:—–-][^。！？；，\\r\\n]{0,40})"
+            + "|(?:chapter|part|book|section)\\h+(?:[0-9ivxlcdm]+|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve)(?:$|[:.\\h—–-][^\\r\\n]{0,60})"
             + "|(?:(?:自|总|總|译者|譯者|作者|推荐|推薦|再版|新版|修订版|修訂版|中文版|原版|英文版|代|小|前)?序(?:言|章)?"
             + "|前言|引言|导言|導言|导读|導讀|导论|導論|绪论|緒論|楔子|引子|致谢|致謝|尾声|尾聲|结语|結語|结束语|結束語|后记|後記|终章|終章|跋|附录|附錄)"
-            + "(?:$|[ \\t　：:—–-][^。！？；，]{0,35})"
-            + "|番外(?:[ \\t　：:—–-].{0,40})?"
-            + "|(?:prologue|epilogue|preface|foreword|introduction|acknowledg(?:e)?ments|appendix)(?:$|[ \\t:：—–-].{0,40})"
+            + "(?:$|[ \\t　：:—–-][^。！？；，\\r\\n]{0,35})"
+            + "|番外(?:[ \\t　：:—–-][^\\r\\n]{0,40})?"
+            + "|(?:prologue|epilogue|preface|foreword|introduction|acknowledg(?:e)?ments|appendix)(?:$|[ \\t:：—–-][^\\r\\n]{0,40})"
             + ")[ \\t　]*$");
     private static final Pattern CLASSICAL_HEADING = Pattern.compile(
             "(?m)^[ \\t　]*([\\u4e00-\\u9fff]{1,10}第[〇零一二三四五六七八九十百]+)[ \\t　]*$");
@@ -99,6 +99,22 @@ final class BookImporter {
     private static boolean sameTitle(String a, String b) {
         String na = normalizeTitle(a), nb = normalizeTitle(b);
         return !na.isEmpty() && na.equals(nb);
+    }
+
+    private static boolean hasDensePrefixChapters(List<Book.Chapter> chapters, String text) {
+        if (chapters == null || text == null || chapters.size() < 6 || text.length() < 8000) return false;
+        int tiny = 0, limit = Math.min(chapters.size() - 1, 15);
+        for (int i = 0; i < limit; i++) {
+            if (chapters.get(i + 1).start - chapters.get(i).start < 200) tiny++;
+        }
+        return tiny >= 5;
+    }
+
+    static boolean needsChapterRepair(Book book) {
+        if (book == null) return false;
+        return book.chapters.size() == 1
+                || hasDegenerateChapters(book.chapters, book.title)
+                || hasDensePrefixChapters(book.chapters, book.text);
     }
 
     static boolean hasDegenerateChapters(List<Book.Chapter> chapters, String bookTitle) {
@@ -220,8 +236,23 @@ final class BookImporter {
     }
 
     private static boolean hasBodyBetween(String text, int from, int to) {
+        int nonWs = 0, lines = 0;
+        boolean inLine = false;
         for (int i = from; i < to; i++) {
-            if (!Character.isWhitespace(text.charAt(i))) return true;
+            char c = text.charAt(i);
+            if (c == '\n' || c == '\r') {
+                inLine = false;
+            } else if (!Character.isWhitespace(c)) {
+                nonWs++;
+                if (!inLine) { inLine = true; lines++; }
+            }
+        }
+        return nonWs >= 40 || (nonWs > 0 && lines == 1 && hasSentenceEnd(text, from, to));
+    }
+
+    private static boolean hasSentenceEnd(String text, int from, int to) {
+        for (int i = from; i < to; i++) {
+            if ("。！？.!?;；".indexOf(text.charAt(i)) >= 0) return true;
         }
         return false;
     }
@@ -238,9 +269,11 @@ final class BookImporter {
         }
         if (raw.size() < minMatches) return new ArrayList<>();
         boolean[] hasBody = new boolean[raw.size()];
+        boolean[] hasProseSentence = new boolean[raw.size()];
         for (int i = 0; i < raw.size(); i++) {
             int next = i + 1 < raw.size() ? raw.get(i + 1).start : text.length();
             hasBody[i] = hasBodyBetween(text, raw.get(i).end, next);
+            hasProseSentence[i] = hasSentenceEnd(text, raw.get(i).end, next);
         }
         boolean[] skip = new boolean[raw.size()];
         int idx = 0;
@@ -262,6 +295,17 @@ final class BookImporter {
                 }
             }
             idx = j;
+        }
+        for (int i = 0; i < raw.size(); i++) {
+            if (skip[i] || hasProseSentence[i]) continue;
+            String norm = normalizeTitle(raw.get(i).title);
+            if (norm.isEmpty()) continue;
+            for (int m = 0; m < raw.size(); m++) {
+                if (m != i && hasProseSentence[m] && norm.equals(normalizeTitle(raw.get(m).title))) {
+                    skip[i] = true;
+                    break;
+                }
+            }
         }
         List<Book.Chapter> chapters = new ArrayList<>();
         int matched = 0;
