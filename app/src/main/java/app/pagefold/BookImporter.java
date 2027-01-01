@@ -888,6 +888,39 @@ final class BookImporter {
             return null;
         }
 
+        private static boolean isSubheadingElement(Element el, String bookTitle) {
+            String tag = localName(el);
+            String txt = el.text().replaceAll("\\s+", " ").trim();
+            if (txt.length() < 2 || txt.length() > 60 || sameTitle(txt, bookTitle)) return false;
+            if ("h1".equals(tag) || "h2".equals(tag) || "h3".equals(tag)
+                    || "h4".equals(tag) || "h5".equals(tag) || "h6".equals(tag)) {
+                return true;
+            }
+            if (!"p".equals(tag) && !"div".equals(tag)) return false;
+            if (txt.length() > 45 || txt.indexOf('。') >= 0 || txt.indexOf('；') >= 0) return false;
+            for (Element desc : el.getAllElements()) {
+                if (desc == el) continue;
+                String dt = localName(desc);
+                if ("p".equals(dt) || "div".equals(dt) || "table".equals(dt) || "ul".equals(dt)
+                        || "ol".equals(dt) || "blockquote".equals(dt)
+                        || (dt.length() == 2 && dt.charAt(0) == 'h' && dt.charAt(1) >= '1' && dt.charAt(1) <= '6')) {
+                    return false;
+                }
+            }
+            String cls = el.attr("class").toLowerCase(Locale.ROOT);
+            if (!cls.isEmpty() && !cls.contains("caption") && !cls.contains("footnote") && !cls.contains("note")
+                    && (cls.contains("subhead") || cls.contains("subtitle") || cls.contains("heading")
+                    || cls.contains("title") || cls.contains("sec-"))) {
+                return true;
+            }
+            List<Element> bolds = el.select("b,strong");
+            if (bolds.size() == 1) {
+                String btxt = bolds.get(0).text().replaceAll("\\s+", " ").trim();
+                return btxt.equals(txt);
+            }
+            return false;
+        }
+
         Book parse(String id, String fallback) throws IOException {
             if (zip.size() > 10000) throw new IOException("EPUB 文件条目过多");
             if (zip.getEntry("META-INF/encryption.xml") != null) throw new IOException("暂不支持加密 EPUB");
@@ -910,6 +943,7 @@ final class BookImporter {
             boolean hasRichToc = countEntries(toc) >= 2;
             List<Book.Chapter> chapters = new ArrayList<>();
             List<Book.Image> bookImages = new ArrayList<>();
+            ArrayList<Integer> bookSubheadings = new ArrayList<>();
             Map<String, ExtractedImage> extractedByPath = new HashMap<>();
             StringBuilder text = new StringBuilder();
             int refs = 0, lastStart = -1;
@@ -984,6 +1018,19 @@ final class BookImporter {
                 String headingLabel = pickHeading(body, title);
                 String pageTitle = page.title().replaceAll("\\s+", " ").trim();
                 String fallbackLabel = !headingLabel.isEmpty() ? headingLabel : pageTitle;
+                String subSentinel = null;
+                int pageSubCount = 0;
+                for (Element cand : body.select("h1,h2,h3,h4,h5,h6,p,div")) {
+                    if (bookSubheadings.size() + pageSubCount >= Book.MAX_SUBHEADINGS) break;
+                    if (!isSubheadingElement(cand, title)) continue;
+                    if (subSentinel == null) {
+                        String bodyText = body.wholeText();
+                        subSentinel = "\uE000SUB";
+                        while (bodyText.contains(subSentinel)) subSentinel += "X";
+                    }
+                    cand.prependText(subSentinel + pageSubCount + "\uE003");
+                    pageSubCount++;
+                }
                 List<TocEntry> fileToc = toc.get(filePath);
                 if (fileToc == null) fileToc = tocLower.get(filePath.toLowerCase(Locale.ROOT));
                 List<TocEntry> anchored = new ArrayList<>();
@@ -1012,38 +1059,42 @@ final class BookImporter {
                 Arrays.fill(anchorOffsets, -1);
                 int[] pageImgOffsets = new int[pageImages.size()];
                 Arrays.fill(pageImgOffsets, -1);
+                int[] pageSubOffsets = new int[pageSubCount];
+                Arrays.fill(pageSubOffsets, -1);
                 String unstripped = raw;
-                if (sentinel != null || imgSentinel != null) {
+                if (sentinel != null || imgSentinel != null || subSentinel != null) {
                     StringBuilder clean = new StringBuilder(raw.length());
                     int pos = 0;
                     int slen = sentinel == null ? 0 : sentinel.length();
                     int ilen = imgSentinel == null ? 0 : imgSentinel.length();
+                    int ulen = subSentinel == null ? 0 : subSentinel.length();
                     while (pos < raw.length()) {
                         int aHit = sentinel == null ? -1 : raw.indexOf(sentinel, pos);
                         int iHit = imgSentinel == null ? -1 : raw.indexOf(imgSentinel, pos);
-                        int hit;
-                        boolean isImg;
-                        if (aHit < 0 && iHit < 0) {
+                        int uHit = subSentinel == null ? -1 : raw.indexOf(subSentinel, pos);
+                        int hit = -1, kind = -1;
+                        if (aHit >= 0) { hit = aHit; kind = 0; }
+                        if (iHit >= 0 && (hit < 0 || iHit < hit)) { hit = iHit; kind = 1; }
+                        if (uHit >= 0 && (hit < 0 || uHit < hit)) { hit = uHit; kind = 2; }
+                        if (hit < 0) {
                             clean.append(raw, pos, raw.length());
                             break;
-                        } else if (aHit < 0 || (iHit >= 0 && iHit < aHit)) {
-                            hit = iHit;
-                            isImg = true;
-                        } else {
-                            hit = aHit;
-                            isImg = false;
                         }
                         clean.append(raw, pos, hit);
-                        char endChar = isImg ? '\uE002' : '\uE001';
-                        int mlen = isImg ? ilen : slen;
+                        char endChar = kind == 1 ? '\uE002' : (kind == 2 ? '\uE003' : '\uE001');
+                        int mlen = kind == 1 ? ilen : (kind == 2 ? ulen : slen);
                         int endMark = raw.indexOf(endChar, hit + mlen);
                         if (endMark > hit + mlen) {
                             try {
                                 int idx = Integer.parseInt(raw.substring(hit + mlen, endMark));
-                                if (isImg) {
+                                if (kind == 1) {
                                     if (idx >= 0 && idx < pageImgOffsets.length && pageImgOffsets[idx] < 0) {
                                         pageImgOffsets[idx] = clean.length();
                                         clean.append(Book.IMAGE_MARK);
+                                    }
+                                } else if (kind == 2) {
+                                    if (idx >= 0 && idx < pageSubOffsets.length && pageSubOffsets[idx] < 0) {
+                                        pageSubOffsets[idx] = clean.length();
                                     }
                                 } else {
                                     if (idx >= 0 && idx < anchorOffsets.length && anchorOffsets[idx] < 0) {
@@ -1073,6 +1124,18 @@ final class BookImporter {
                     if (rel >= 0 && rel < prose.length() && prose.charAt(rel) == Book.IMAGE_MARK) {
                         ExtractedImage ex = pageImages.get(j);
                         bookImages.add(new Book.Image(ex.name, base + rel, ex.width, ex.height, ex.bytes));
+                    }
+                }
+                for (int j = 0; j < pageSubCount && bookSubheadings.size() < Book.MAX_SUBHEADINGS; j++) {
+                    if (pageSubOffsets[j] < 0) continue;
+                    int rel = Math.max(0, pageSubOffsets[j] - leadTrim);
+                    while (rel < prose.length() && (prose.charAt(rel) == ' ' || prose.charAt(rel) == '\t')) rel++;
+                    if (rel < prose.length() && (rel == 0 || prose.charAt(rel - 1) == '\n')
+                            && prose.charAt(rel) != Book.IMAGE_MARK) {
+                        int abs = base + rel;
+                        if (bookSubheadings.isEmpty() || abs > bookSubheadings.get(bookSubheadings.size() - 1)) {
+                            bookSubheadings.add(abs);
+                        }
                     }
                 }
                 if (fileToc != null && !fileToc.isEmpty()) {
@@ -1156,7 +1219,9 @@ final class BookImporter {
                 if (repaired != null) chapters = repaired;
             }
             byte[] cover = extractCover(opf, folder, manifestItems, manifest);
-            return new Book(id, title, author, fullText, chapters, bookImages, cover);
+            int[] subs = new int[bookSubheadings.size()];
+            for (int i = 0; i < subs.length; i++) subs[i] = bookSubheadings.get(i);
+            return new Book(id, title, author, fullText, chapters, bookImages, subs, cover);
         }
     }
 }

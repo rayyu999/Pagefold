@@ -11,6 +11,7 @@ import android.view.*;
 import android.view.accessibility.AccessibilityNodeInfo;
 
 import java.util.*;
+import java.util.regex.Pattern;
 
 /** Keeps one bounded text layout. All public positions refer to the original book. */
 final class PageView extends View {
@@ -68,12 +69,92 @@ final class PageView extends View {
         return false;
     }
 
+    private static final Pattern CAPTION_PREFIX = Pattern.compile(
+            "(?i)^(?:图|表|附图|附表|注|注释|来源|资料来源|figure|fig\\.|table|source|note)[ \\t　:：\\-—.]*[0-9一二三四五六七八九十]");
+
     static boolean shouldIndentParagraph(CharSequence text, int start, int end) {
         if (start >= end) return false;
         char c = text.charAt(start);
         if (c == Book.IMAGE_MARK || c == ' ' || c == '\t' || c == '\u3000') return false;
         if ("•·▪※★-—–*+".indexOf(c) >= 0) return false;
         return !BookImporter.isHeadingLine(text.subSequence(start, end).toString());
+    }
+
+    static boolean isCaptionLine(CharSequence text, int start, int end, boolean afterImage) {
+        if (start >= end) return false;
+        String s = text.subSequence(start, end).toString().trim();
+        if (s.isEmpty() || s.length() > 60) return false;
+        if (CAPTION_PREFIX.matcher(s).find()) return true;
+        return afterImage && s.length() <= 40 && s.indexOf('。') < 0 && s.indexOf('；') < 0;
+    }
+
+    private static boolean hasSentencePunct(CharSequence text, int start, int end) {
+        for (int i = start; i < end; i++) {
+            if ("。！？.!?;；".indexOf(text.charAt(i)) >= 0) return true;
+        }
+        return false;
+    }
+
+    private static boolean endsLikeProse(CharSequence text, int start, int end) {
+        int i = end - 1;
+        while (i >= start && Character.isWhitespace(text.charAt(i))) i--;
+        if (i < start) return true;
+        return "。！？….”’」』.)]".indexOf(text.charAt(i)) >= 0;
+    }
+
+    static boolean looksLikeSubheading(CharSequence body, int start, int end,
+                                       int prevStart, int prevEnd, boolean prevIsTitle, boolean prevIsImage,
+                                       int nextStart, int nextEnd) {
+        if (start >= end) return false;
+        char first = body.charAt(start);
+        if (first == Book.IMAGE_MARK || first == ' ' || first == '\t' || first == '\u3000') return false;
+        if ("•·▪※★-—–*+“‘「『\"'(（【[".indexOf(first) >= 0) return false;
+        String line = body.subSequence(start, end).toString().trim();
+        int len = line.length();
+        if (len < 2 || len > 28) return false;
+        if (CAPTION_PREFIX.matcher(line).find()) return false;
+        char last = line.charAt(len - 1);
+        if ("。；！，,、:：-—–….".indexOf(last) >= 0) return false;
+        boolean hasLetter = false;
+        for (int i = 0; i < len; i++) {
+            char c = line.charAt(i);
+            if ("。；！“”‘’「」『』\r\n".indexOf(c) >= 0) return false;
+            if (Character.isLetter(c)) hasLetter = true;
+        }
+        if (!hasLetter) return false;
+        if (line.contains("说：") || line.contains("道：") || line.contains("问：")) return false;
+        if (nextEnd <= nextStart) return false;
+        int nextLen = nextEnd - nextStart;
+        boolean nextIsProse = nextLen >= 30 || (nextLen > len && hasSentencePunct(body, nextStart, nextEnd));
+        if (!nextIsProse) return false;
+        if (prevEnd > prevStart && !prevIsTitle && !prevIsImage && !endsLikeProse(body, prevStart, prevEnd)) {
+            return false;
+        }
+        return true;
+    }
+
+    private static final class SubheadingGapSpan implements LineHeightSpan {
+        private final int paraStart, paraEnd, topExtraPx, bottomExtraPx;
+
+        SubheadingGapSpan(int paraStart, int paraEnd, int topExtraPx, int bottomExtraPx) {
+            this.paraStart = paraStart;
+            this.paraEnd = paraEnd;
+            this.topExtraPx = topExtraPx;
+            this.bottomExtraPx = bottomExtraPx;
+        }
+
+        @Override
+        public void chooseHeight(CharSequence text, int start, int end, int spanstartv, int lineHeight,
+                                 Paint.FontMetricsInt fm) {
+            if (topExtraPx > 0 && start == paraStart) {
+                fm.ascent -= topExtraPx;
+                fm.top -= topExtraPx;
+            }
+            if (bottomExtraPx > 0 && end >= paraEnd) {
+                fm.descent += bottomExtraPx;
+                fm.bottom += bottomExtraPx;
+            }
+        }
     }
 
     private final class InlineImageSpan extends ReplacementSpan {
@@ -227,7 +308,13 @@ final class PageView extends View {
         int indentPx = cjkBook ? Math.round(paint.measureText("汉字")) : 0;
         int bodyGapPx = Math.max(1, Math.round((textSize * (cjkBook ? 0.58f : 0.65f)) / mult));
         int titleGapPx = Math.max(1, Math.round((textSize * 0.85f) / mult));
+        int subTopPx = Math.max(1, Math.round(textSize * 0.42f));
+        int subBottomWithTopPx = Math.max(0, Math.round((textSize * 0.45f - subTopPx * (mult - 1f)) / mult));
+        int subBottomPlainPx = Math.max(1, Math.round((textSize * 0.45f) / mult));
+        boolean allowHeuristicSub = book.subheadings.length == 0;
         int pos = 0;
+        int prevStart = 0, prevEnd = 0;
+        boolean prevWasTitle = false, prevWasImage = false, prevWasBlank = false;
         while (pos < len) {
             int nl = pos;
             while (nl < len && body.charAt(nl) != '\n') nl++;
@@ -239,13 +326,54 @@ final class PageView extends View {
                 boolean isTrueStart = pos > 0 || blockStart == 0 || book.text.charAt(blockStart - 1) == '\n';
                 boolean nextIsBlank = nl < len && (nl + 1 >= len || body.charAt(nl + 1) == '\n');
                 boolean isImageLine = body.charAt(firstNonWs) == Book.IMAGE_MARK;
-                if (indentPx > 0 && isTrueStart && !isTitle && !isImageLine && shouldIndentParagraph(body, pos, nl)) {
-                    body.setSpan(new LeadingMarginSpan.Standard(indentPx, 0), pos, spanEnd, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+                int nextStart = spanEnd, nextEnd = spanEnd;
+                while (nextStart < len && body.charAt(nextStart) == '\n') nextStart++;
+                if (nextStart < len) {
+                    nextEnd = nextStart;
+                    while (nextEnd < len && body.charAt(nextEnd) != '\n') nextEnd++;
                 }
-                if (nl < len && !nextIsBlank && !isImageLine) {
-                    body.setSpan(new ParagraphGapSpan(spanEnd, isTitle ? titleGapPx : bodyGapPx),
+                boolean isCaption = !isTitle && !isImageLine && isTrueStart
+                        && isCaptionLine(body, pos, nl, prevWasImage);
+                boolean isSubheading = !isTitle && !isImageLine && !isCaption && isTrueStart && (
+                        book.isSubheadingAt(blockStart + pos)
+                        || BookImporter.isHeadingLine(body.subSequence(pos, nl).toString())
+                        || (allowHeuristicSub && looksLikeSubheading(body, pos, nl,
+                                prevWasBlank ? 0 : prevStart, prevWasBlank ? 0 : prevEnd,
+                                prevWasTitle, prevWasImage, nextStart, nextEnd)));
+                if (isSubheading) {
+                    body.setSpan(new RelativeSizeSpan(1.08f), pos, nl, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+                    body.setSpan(new StyleSpan(Typeface.BOLD), pos, nl, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+                    int topGap = (pos > 0 && !prevWasBlank && !prevWasTitle) ? subTopPx : 0;
+                    int botGap = (nl < len && !nextIsBlank) ? (topGap > 0 ? subBottomWithTopPx : subBottomPlainPx) : 0;
+                    if (topGap > 0 || botGap > 0) {
+                        body.setSpan(new SubheadingGapSpan(pos, spanEnd, topGap, botGap),
+                                pos, spanEnd, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+                    }
+                } else if (isCaption) {
+                    body.setSpan(new AlignmentSpan.Standard(Layout.Alignment.ALIGN_CENTER),
                             pos, spanEnd, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+                    body.setSpan(new RelativeSizeSpan(0.88f), pos, nl, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+                    body.setSpan(new ForegroundColorSpan(colors.muted), pos, nl, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+                    if (nl < len && !nextIsBlank) {
+                        body.setSpan(new ParagraphGapSpan(spanEnd, bodyGapPx),
+                                pos, spanEnd, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+                    }
+                } else {
+                    if (indentPx > 0 && isTrueStart && !isTitle && !isImageLine && shouldIndentParagraph(body, pos, nl)) {
+                        body.setSpan(new LeadingMarginSpan.Standard(indentPx, 0), pos, spanEnd, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+                    }
+                    if (nl < len && !nextIsBlank && !isImageLine) {
+                        body.setSpan(new ParagraphGapSpan(spanEnd, isTitle ? titleGapPx : bodyGapPx),
+                                pos, spanEnd, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+                    }
                 }
+                prevStart = pos;
+                prevEnd = nl;
+                prevWasTitle = isTitle;
+                prevWasImage = isImageLine;
+                prevWasBlank = false;
+            } else {
+                prevWasBlank = true;
             }
             pos = spanEnd;
         }

@@ -78,9 +78,9 @@ final class ReaderView extends FrameLayout implements PageView.Listener {
         foot.setTextColor(colors.muted);
         buildTools();
         float px = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, fontSize, getResources().getDisplayMetrics());
+        page.setPaper(colors);
         page.format(colors.ink, px, new float[]{1.6f, 1.75f, 1.95f}[spacing],
                 font == 0 ? serif(host) : Typeface.SANS_SERIF);
-        page.setPaper(colors);
         chrome();
     }
 

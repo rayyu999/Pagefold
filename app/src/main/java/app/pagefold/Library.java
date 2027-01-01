@@ -309,7 +309,7 @@ final class Library {
         if (BookImporter.needsChapterRepair(book)) {
             List<Book.Chapter> repaired = BookImporter.repairChapters(book.text, book.title, book.chapters);
             if (repaired != null) {
-                Book upgraded = new Book(book.id, book.title, book.author, book.text, repaired, book.images, null);
+                Book upgraded = new Book(book.id, book.title, book.author, book.text, repaired, book.images, book.subheadings, null);
                 try { store(upgraded); } catch (IOException ignored) { }
                 return upgraded;
             }
@@ -384,7 +384,8 @@ final class Library {
                     storeCover(book.id, book.cover);
                 }
                 boolean upgradeImages = existing.images.isEmpty() && !book.images.isEmpty();
-                if (upgradeImages || (!BookImporter.hasDegenerateChapters(book.chapters, book.title)
+                boolean upgradeSubheadings = existing.subheadings.length == 0 && book.subheadings.length > 0;
+                if (upgradeImages || upgradeSubheadings || (!BookImporter.hasDegenerateChapters(book.chapters, book.title)
                         && !sameChapters(existing.chapters, book.chapters))) {
                     store(book);
                     if (!book.images.isEmpty()) storeImages(book.id, book.images);

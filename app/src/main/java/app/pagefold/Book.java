@@ -8,9 +8,11 @@ import java.util.regex.Pattern;
 final class Book {
     static final int MAX_CHAPTERS = 16000;
     static final int MAX_IMAGES = 512;
+    static final int MAX_SUBHEADINGS = 16000;
     static final int MAX_CHARS = 8 * 1024 * 1024;
     static final char IMAGE_MARK = '\uFFFC';
-    private static final int VERSION = 3;
+    private static final int[] EMPTY_INTS = new int[0];
+    private static final int VERSION = 4;
     private static final Pattern PART_LEVEL = Pattern.compile(
             "(?i)^(?:第[〇零一二三四五六七八九十百千万两兩0-9０-９]+(?:部分|部|卷|篇|册|冊|编|編|辑|輯)"
             + "|卷[〇零一二三四五六七八九十百千万两兩上中下0-9０-９]+"
@@ -33,6 +35,7 @@ final class Book {
     final String id, title, author, text;
     final List<Chapter> chapters;
     final List<Image> images;
+    final int[] subheadings;
     final int length;
     final byte[] cover;
 
@@ -69,27 +72,37 @@ final class Book {
     }
 
     Book(String id, String title, String author, String text, List<Chapter> chapters) {
-        this(id, title, author, text, chapters, Collections.emptyList(), text.length(), null);
+        this(id, title, author, text, chapters, Collections.emptyList(), EMPTY_INTS, text.length(), null);
     }
 
     Book(String id, String title, String author, String text, List<Chapter> chapters, byte[] cover) {
-        this(id, title, author, text, chapters, Collections.emptyList(), text.length(), cover);
+        this(id, title, author, text, chapters, Collections.emptyList(), EMPTY_INTS, text.length(), cover);
     }
 
     Book(String id, String title, String author, String text, List<Chapter> chapters, List<Image> images, byte[] cover) {
-        this(id, title, author, text, chapters, images, text.length(), cover);
+        this(id, title, author, text, chapters, images, EMPTY_INTS, text.length(), cover);
+    }
+
+    Book(String id, String title, String author, String text, List<Chapter> chapters,
+         List<Image> images, int[] subheadings, byte[] cover) {
+        this(id, title, author, text, chapters, images, subheadings, text.length(), cover);
     }
 
     private Book(String id, String title, String author, String text, List<Chapter> chapters,
-                 List<Image> images, int length, byte[] cover) {
+                 List<Image> images, int[] subheadings, int length, byte[] cover) {
         this.id = id;
         this.title = shortLabel(title);
         this.author = shortLabel(author);
         this.text = text;
         this.chapters = chapters;
         this.images = images == null ? Collections.emptyList() : images;
+        this.subheadings = subheadings == null ? EMPTY_INTS : subheadings;
         this.length = length;
         this.cover = cover;
+    }
+
+    boolean isSubheadingAt(int offset) {
+        return subheadings.length > 0 && Arrays.binarySearch(subheadings, offset) >= 0;
     }
 
     static boolean isSample(String id) {
@@ -204,6 +217,8 @@ final class Book {
             out.writeInt(img.width);
             out.writeInt(img.height);
         }
+        out.writeInt(subheadings.length);
+        for (int off : subheadings) out.writeInt(off);
         Writer writer = new OutputStreamWriter(out, StandardCharsets.UTF_8);
         writer.write(text);
         writer.flush();
@@ -216,7 +231,7 @@ final class Book {
         String title = in.readUTF(), author = in.readUTF();
         int length = in.readInt();
         if (length < 1 || length > MAX_CHARS) throw new IOException("书籍长度异常");
-        if (!full) return new Book(id, title, author, null, Collections.emptyList(), Collections.emptyList(), length, null);
+        if (!full) return new Book(id, title, author, null, Collections.emptyList(), Collections.emptyList(), EMPTY_INTS, length, null);
         int count = in.readInt();
         if (count < 1 || count > MAX_CHAPTERS) throw new IOException("目录数据异常");
         List<Chapter> chapters = new ArrayList<>(count);
@@ -250,6 +265,21 @@ final class Book {
                 }
             }
         }
+        int[] subheadings = EMPTY_INTS;
+        if (version >= 4) {
+            int subCount = in.readInt();
+            if (subCount < 0 || subCount > MAX_SUBHEADINGS) throw new IOException("小标题数据异常");
+            if (subCount > 0) {
+                subheadings = new int[subCount];
+                int prevSub = -1;
+                for (int i = 0; i < subCount; i++) {
+                    int off = in.readInt();
+                    if (off <= prevSub || off >= length) throw new IOException("小标题位置异常");
+                    subheadings[i] = off;
+                    prevSub = off;
+                }
+            }
+        }
         Reader reader = new InputStreamReader(in, StandardCharsets.UTF_8);
         char[] text = new char[length];
         int n = 0;
@@ -258,6 +288,6 @@ final class Book {
             if (read < 0) throw new EOFException("正文不完整");
             n += read;
         }
-        return new Book(id, title, author, new String(text), chapters, images, null);
+        return new Book(id, title, author, new String(text), chapters, images, subheadings, null);
     }
 }

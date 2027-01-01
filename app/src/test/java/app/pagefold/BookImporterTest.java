@@ -709,4 +709,57 @@ public class BookImporterTest {
         assertEquals(180, copy.images.get(0).height);
         assertEquals(second.offset, copy.images.get(1).offset);
     }
+
+    @Test public void extractsEpubInlineSubheadingsPersistsV4AndDetectsHeuristicSubheadings() throws Exception {
+        File file = dir.newFile();
+        try (ZipOutputStream zip = new ZipOutputStream(new FileOutputStream(file))) {
+            entry(zip, "META-INF/container.xml",
+                    "<container><rootfiles><rootfile full-path='OEBPS/content.opf'/></rootfiles></container>");
+            entry(zip, "OEBPS/content.opf", "<package><metadata xmlns:dc='urn:dc'><dc:title>彼得·林奇的成功投资</dc:title></metadata>"
+                    + "<manifest><item id='c1' href='ch6.xhtml' media-type='application/xhtml+xml'/></manifest>"
+                    + "<spine><itemref idref='c1'/></spine></package>");
+            entry(zip, "OEBPS/ch6.xhtml", "<html><body>"
+                    + "<h1>第6章 寻找10倍股</h1>"
+                    + "<p>经常出现的一种情况是，当投资者正在努力挑选一只好股票时，一只好股票也在努力地挑选投资者。</p>"
+                    + "<h2>溃疡药背后隐藏的10倍股</h2>"
+                    + "<p>你可能想象不到在自己的一生中会遇到多少次这样的机会，只要平时多留心身边的产品。</p>"
+                    + "<p><strong>十倍股就在商场里</strong></p>"
+                    + "<p>逛街和日常消费往往比华尔街的研究报告更早发出信号。</p>"
+                    + "</body></html>");
+        }
+        Book book = BookImporter.read(file, "subheadings.epub");
+        assertEquals("第6章 寻找10倍股", book.chapters.get(0).title);
+        int sub1 = book.text.indexOf("溃疡药背后隐藏的10倍股");
+        int sub2 = book.text.indexOf("十倍股就在商场里");
+        assertTrue(sub1 > 0);
+        assertTrue(sub2 > sub1);
+        assertTrue(book.isSubheadingAt(sub1));
+        assertTrue(book.isSubheadingAt(sub2));
+
+        ByteArrayOutputStream buf = new ByteArrayOutputStream();
+        book.write(buf);
+        Book copy = Book.read(book.id, new ByteArrayInputStream(buf.toByteArray()), true);
+        assertTrue(copy.isSubheadingAt(sub1));
+        assertTrue(copy.isSubheadingAt(sub2));
+
+        // Heuristic fallback for legacy cached v1-v3 books without stored subheadings.
+        String sample = "经常出现的一种情况是，一只好股票也在挑选投资者。\n"
+                + "溃疡药背后隐藏的10倍股\n"
+                + "你可能想象不到在自己的一生中会遇到多少次这样的投资机会。\n"
+                + "“真的吗？”他问道。\n"
+                + "图6-1 长期盈利曲线\n"
+                + "短行一\n短行二\n短行三";
+        int p0 = 0, p0e = sample.indexOf('\n');
+        int h1 = p0e + 1, h1e = sample.indexOf('\n', h1);
+        int p1 = h1e + 1, p1e = sample.indexOf('\n', p1);
+        int d1 = p1e + 1, d1e = sample.indexOf('\n', d1);
+        int c1 = d1e + 1, c1e = sample.indexOf('\n', c1);
+        int l1 = c1e + 1, l1e = sample.indexOf('\n', l1);
+        int l2 = l1e + 1, l2e = sample.indexOf('\n', l2);
+        assertTrue(PageView.looksLikeSubheading(sample, h1, h1e, p0, p0e, false, false, p1, p1e));
+        assertFalse(PageView.looksLikeSubheading(sample, d1, d1e, p1, p1e, false, false, p1, p1e));
+        assertFalse(PageView.looksLikeSubheading(sample, c1, c1e, d1, d1e, false, false, p1, p1e));
+        assertTrue(PageView.isCaptionLine(sample, c1, c1e, false));
+        assertFalse(PageView.looksLikeSubheading(sample, l1, l1e, c1, c1e, false, false, l2, l2e));
+    }
 }
